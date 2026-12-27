@@ -1,0 +1,53 @@
+/*
+ * Document-level styles and design tokens. Component styles live in each
+ * component's static styles; tokens are defined here once and inherit into every
+ * shadow root, as do fonts.
+ */
+
+:root {
+  color-scheme: light dark;
+
+  --bg: #f6f1e8;
+  --panel: #fffdf8;
+  --text: #26211c;
+  --muted: #5f5548;
+  --accent: #9a5426;
+  --accent-ink: #ffffff;
+  --border: #ddd3c4;
+  --shadow: rgb(38 33 28 / 12%);
+
+  --dur-fast: 140ms;
+  --dur: 220ms;
+  --ease: cubic-bezier(0.4, 0, 0.2, 1);
+
+  font-family: ui-rounded, "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  line-height: 1.5;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1c1916;
+    --panel: #26221e;
+    --text: #ece5da;
+    --muted: #b3a89a;
+    --accent: #d2823f;
+    --accent-ink: #1c1916;
+    --border: #3b352d;
+    --shadow: rgb(0 0 0 / 40%);
+  }
+}
+
+html,
+body {
+  height: 100%;
+  /* Mobile browsers size the initial containing block to the large viewport
+     (address bar hidden), so plain 100% overflows; dvh tracks the visible
+     viewport instead. */
+  height: 100dvh;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+}
