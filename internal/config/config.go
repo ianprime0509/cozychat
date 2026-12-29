@@ -16,10 +16,6 @@ type Config struct {
 	Provider Provider `yaml:"provider"`
 }
 
-// DefaultMaxConcurrency is the value [Provider]'s MaxConcurrency gets when the
-// max-concurrency setting is left unset.
-const DefaultMaxConcurrency = 10
-
 // Provider describes the upstream model provider: the OpenAI-compatible
 // chat completions and models endpoints under /v1, and the stable-diffusion.cpp
 // txt2img endpoint under /sdapi/v1.
@@ -35,26 +31,17 @@ type Provider struct {
 	// When unset, a new chat has no image model until one is selected.
 	DefaultImageModel string `yaml:"default-image-model"`
 
-	// MaxConcurrency is the maximum number of LLM completion requests that may
-	// execute at the same time, server-wide. Requests beyond the limit wait for a
-	// slot to open. Must be at least 1; it defaults to DefaultMaxConcurrency.
+	// MaxConcurrency is the maximum number of provider requests that may
+	// execute at the same time, server-wide. Requests beyond the limit
+	// wait for a slot to open. Must be at least 1; when unset, the
+	// provider package applies its default.
 	MaxConcurrency int `yaml:"max-concurrency"`
-}
-
-// MaxConcurrency returns the provider.max-concurrency limit, applying
-// DefaultMaxConcurrency when the setting is unset.
-func (c *Config) MaxConcurrency() int {
-	if c.Provider.MaxConcurrency <= 0 {
-		return DefaultMaxConcurrency
-	}
-	return c.Provider.MaxConcurrency
 }
 
 // Load reads the user configuration from $XDG_CONFIG_HOME/cozychat/config.yaml,
 // requiring the provider.url setting. The provider.key, provider.default-model, and
 // provider.default-image-model settings are optional: when absent, no API key is sent
-// to the server and new chats start with no model selected. Settings with
-// defaults, such as provider.max-concurrency, are filled in here.
+// to the server and new chats start with no model selected.
 func Load() (*Config, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
@@ -78,7 +65,6 @@ func Load() (*Config, error) {
 	if cfg.Provider.MaxConcurrency < 0 {
 		return nil, fmt.Errorf("config: provider.max-concurrency must be at least 1")
 	}
-	cfg.Provider.MaxConcurrency = cfg.MaxConcurrency()
 
 	return &cfg, nil
 }

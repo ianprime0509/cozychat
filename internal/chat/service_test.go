@@ -18,6 +18,7 @@ import (
 	"uuid"
 
 	"ianjohnson.dev/cozychat/internal/config"
+	"ianjohnson.dev/cozychat/internal/provider"
 )
 
 // newRecordingService returns a service whose fake LLM answers every request with
@@ -362,7 +363,7 @@ func TestListModelsReportsImageSupport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []ModelInfo{
+	want := []provider.ModelInfo{
 		{ID: "vision-model", SupportsImages: true},
 		{ID: "modality-model", SupportsImages: true},
 		{ID: "image-output-model", SupportsImageOutput: true},

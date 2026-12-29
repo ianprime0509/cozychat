@@ -3,7 +3,6 @@ module ianjohnson.dev/cozychat
 go 1.27.2
 
 require (
-	github.com/zendev-sh/goai v0.10.8
 	go.yaml.in/yaml/v4 v4.0.0-rc.6
 	golang.org/x/image v0.30.0
 	modernc.org/sqlite v1.64.0

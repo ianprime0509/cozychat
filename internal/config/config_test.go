@@ -55,9 +55,9 @@ func TestURLTrailingSlash(t *testing.T) {
 	}
 }
 
-// TestMaxConcurrency covers provider.max-concurrency: a config that sets it gets that
-// value, one that leaves it unset gets the default, and one that sets it out of
-// range is rejected.
+// TestMaxConcurrency covers provider.max-concurrency: a config that sets it
+// gets that value, one that leaves it unset leaves it unset for the provider
+// package to default, and one that sets it out of range is rejected.
 func TestMaxConcurrency(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -68,7 +68,7 @@ func TestMaxConcurrency(t *testing.T) {
 		{
 			name: "default",
 			yaml: "provider:\n  url: http://localhost:1234/v1\n  default-model: test/model\n",
-			want: DefaultMaxConcurrency,
+			want: 0,
 		},
 		{
 			name: "set",
@@ -103,8 +103,8 @@ func TestMaxConcurrency(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if cfg.MaxConcurrency() != tc.want {
-				t.Errorf("max concurrency: got %d, want %d", cfg.MaxConcurrency(), tc.want)
+			if cfg.Provider.MaxConcurrency != tc.want {
+				t.Errorf("max concurrency: got %d, want %d", cfg.Provider.MaxConcurrency, tc.want)
 			}
 		})
 	}

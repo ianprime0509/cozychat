@@ -14,10 +14,6 @@
 // message and responses out of the chat tree: they are ephemeral nodes,
 // removed from the chat when the generation ends.
 //
-// LLM and image requests are limited to provider.max-concurrency at a time,
-// server-wide: a generation beyond the limit waits for a slot before its
-// request is sent.
-//
 // Chat data lives in the SQLite database at the path the service is created
 // with; persona files in $XDG_DATA_HOME/cozychat/personas are read through the
 // persona package.
@@ -30,19 +26,16 @@ import (
 	"fmt"
 	"log"
 	"maps"
-	"net/http"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/zendev-sh/goai"
-	"github.com/zendev-sh/goai/provider"
-	"github.com/zendev-sh/goai/provider/compat"
 	"uuid"
 
 	"ianjohnson.dev/cozychat/internal/config"
 	"ianjohnson.dev/cozychat/internal/persona"
+	"ianjohnson.dev/cozychat/internal/provider"
 )
 
 // Service owns the set of chats, their persistence, and LLM communication.
@@ -50,6 +43,7 @@ type Service struct {
 	cfg        *config.Config
 	store      *Store
 	personaDir string
+	provider   *provider.Provider
 
 	mu          sync.Mutex
 	chats       map[string]*Chat
@@ -57,10 +51,6 @@ type Service struct {
 	// generations holds the in-flight generations, keyed by the pending node
 	// each one is filling.
 	generations map[uuid.UUID]*generation
-
-	// slots is a semaphore of LLM and image requests that may execute at once,
-	// sized by provider.max-concurrency.
-	slots chan struct{}
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -102,10 +92,10 @@ func NewService(ctx context.Context, cfg *config.Config, dbPath, personaDir stri
 		cfg:         cfg,
 		store:       store,
 		personaDir:  personaDir,
+		provider:    provider.New(cfg.Provider),
 		chats:       chats,
 		subscribers: map[uuid.UUID]map[chan struct{}]struct{}{},
 		generations: map[uuid.UUID]*generation{},
-		slots:       make(chan struct{}, cfg.MaxConcurrency()),
 		ctx:         ctx,
 		cancel:      cancel,
 	}, nil
@@ -656,73 +646,9 @@ func (s *Service) generateTitle(chat *Chat, respondTo *Node) *Node {
 	return response
 }
 
-// ModelInfo describes a model available from the configured API.
-type ModelInfo struct {
-	ID string `json:"id"`
-	// SupportsImages reports whether the model accepts image input.
-	SupportsImages bool `json:"supportsImages"`
-	// SupportsImageOutput reports whether the model generates images.
-	SupportsImageOutput bool `json:"supportsImageOutput"`
-}
-
 // ListModels returns the models available from the configured API.
-func (s *Service) ListModels(ctx context.Context) ([]ModelInfo, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.cfg.Provider.URL+"/v1/models", nil)
-	if err != nil {
-		return nil, err
-	}
-	if s.cfg.Provider.Key != "" {
-		req.Header.Set("Authorization", "Bearer "+s.cfg.Provider.Key)
-	}
-
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("list models: %s", res.Status)
-	}
-
-	var out struct {
-		Data []struct {
-			ID string `json:"id"`
-			// Capabilities reports llama-swap-style capabilities; vision marks
-			// image input.
-			Capabilities *struct {
-				Vision bool `json:"vision"`
-			} `json:"capabilities"`
-			Architecture *struct {
-				InputModalities  []string `json:"input_modalities"`
-				OutputModalities []string `json:"output_modalities"`
-			} `json:"architecture"`
-		} `json:"data"`
-	}
-	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
-		return nil, fmt.Errorf("parse models response: %w", err)
-	}
-
-	models := make([]ModelInfo, 0, len(out.Data))
-	for _, model := range out.Data {
-		info := ModelInfo{ID: model.ID}
-		if model.Capabilities != nil && model.Capabilities.Vision {
-			info.SupportsImages = true
-		}
-		if model.Architecture != nil {
-			for _, modality := range model.Architecture.InputModalities {
-				if modality == "image" {
-					info.SupportsImages = true
-				}
-			}
-			for _, modality := range model.Architecture.OutputModalities {
-				if modality == "image" {
-					info.SupportsImageOutput = true
-				}
-			}
-		}
-		models = append(models, info)
-	}
-	return models, nil
+func (s *Service) ListModels(ctx context.Context) ([]provider.ModelInfo, error) {
+	return s.provider.ListModels(ctx)
 }
 
 // Subscribe registers a listener notified whenever the given node changes. The
@@ -832,39 +758,28 @@ func (s *Service) runGeneration(chat *Chat, node *Node, gen *generation, ctx con
 	}
 }
 
-// streamCompletion streams one LLM completion into the pending node, waiting
-// for a slot in the concurrency limit before sending the request. When the
-// completion ends with tool calls, it hands them to completeToolStep and
-// returns the node the next completion streams into; otherwise it finalizes
-// the node and returns nil. step counts the tool steps the generation has
-// already taken. Only completions that run to the end report their stream
-// errors.
+// streamCompletion streams one LLM completion into the pending node. When
+// the completion ends with tool calls, it hands them to completeToolStep
+// and returns the node the next completion streams into; otherwise it
+// finalizes the node and returns nil. step counts the tool steps the
+// generation has already taken. Only completions that run to the end
+// report their stream errors.
 func (s *Service) streamCompletion(chat *Chat, node *Node, gen *generation, ctx context.Context, step int) *Node {
-	if err := s.acquireSlot(ctx); err != nil {
-		s.finishGeneration(chat, node, "", "", err)
-		return nil
+	model := node.Model
+	if model == "" {
+		model = s.cfg.Provider.DefaultModel
 	}
-	defer s.releaseSlot()
-
-	opts := []goai.Option{
-		goai.WithMessages(s.buildMessages(chat, node)...),
-		goai.WithTools(createImageTool),
-	}
+	var toolChoice string
 	if gen.annotation != nil && step == 0 {
 		// The illustration must produce an image: require the tool that makes one.
-		opts = append(opts, goai.WithToolChoice(createImageTool.Name))
-	}
-	stream, err := goai.StreamText(ctx, s.model(node.Model), opts...)
-	if err != nil {
-		if s.finishGeneration(chat, node, "", "", err) && !errors.Is(err, context.Canceled) {
-			log.Printf("cozychat: LLM stream: %v", err)
-		}
-		return nil
+		toolChoice = createImageTool.Name
 	}
 
 	var content, thinking string
 	var toolCalls []ToolCall
-	for chunk := range stream.Stream() {
+	var received, stopped bool
+	err := s.provider.Stream(ctx, model, s.buildMessages(chat, node), []provider.Tool{createImageTool}, toolChoice, func(chunk provider.Chunk) bool {
+		received = true
 		switch chunk.Type {
 		case provider.ChunkText:
 			content += chunk.Text
@@ -877,13 +792,19 @@ func (s *Service) streamCompletion(chat *Chat, node *Node, gen *generation, ctx 
 				Input: json.RawMessage(chunk.ToolInput),
 			})
 		default:
-			continue
+			return true
 		}
 		if !s.fillGeneration(node, content, thinking) {
-			break
+			stopped = true
+			return false
 		}
+		return true
+	})
+	if stopped {
+		// The generation was stopped mid-stream: treat the stream as
+		// cancelled, as a stream error arriving with it would be.
+		err = context.Canceled
 	}
-	err = stream.Err()
 
 	if len(toolCalls) > 0 && step < maxToolSteps && !errors.Is(err, context.Canceled) {
 		return s.completeToolStep(chat, node, gen, toolCalls, err, ctx)
@@ -896,7 +817,11 @@ func (s *Service) streamCompletion(chat *Chat, node *Node, gen *generation, ctx 
 		s.mu.Unlock()
 	}
 	if s.finishGeneration(chat, node, content, thinking, err) && err != nil && !errors.Is(err, context.Canceled) {
-		log.Printf("cozychat: LLM stream ended with error: %v", err)
+		if received {
+			log.Printf("cozychat: LLM stream ended with error: %v", err)
+		} else {
+			log.Printf("cozychat: LLM stream: %v", err)
+		}
 	}
 	return nil
 }
@@ -1184,37 +1109,6 @@ func (s *Service) dropPendingAnnotation(chat *Chat, annotation *Annotation) {
 	s.save(chat)
 }
 
-// acquireSlot takes a slot in the LLM concurrency limit, blocking until one is
-// free or ctx is cancelled. A generation already cancelled takes no slot: its
-// cancellation came from the node being stopped, deleted, or shut down, all of
-// which have already written what they will about it.
-func (s *Service) acquireSlot(ctx context.Context) error {
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	default:
-	}
-
-	select {
-	case s.slots <- struct{}{}:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-// releaseSlot gives back a slot taken by acquireSlot.
-func (s *Service) releaseSlot() { <-s.slots }
-
-// model returns the language model of id, defaulting to provider.default-model when
-// no model was recorded for the generation.
-func (s *Service) model(id string) provider.LanguageModel {
-	if id == "" {
-		id = s.cfg.Provider.DefaultModel
-	}
-	return compat.Chat(id, compat.WithBaseURL(s.cfg.Provider.URL+"/v1"), compat.WithAPIKey(s.cfg.Provider.Key))
-}
-
 // imageModel returns the image model to generate a chat's images with: the
 // model selected for the chat, defaulting to provider.default-image-model when none
 // was selected.
@@ -1237,7 +1131,7 @@ func (s *Service) buildMessages(chat *Chat, pending *Node) []provider.Message {
 
 	messages := []provider.Message{{
 		Role:    provider.RoleSystem,
-		Content: []provider.Part{{Type: provider.PartText, Text: systemPrompt(chat.Root().Content)}},
+		Content: []provider.Part{{Kind: provider.PartText, Text: systemPrompt(chat.Root().Content)}},
 	}}
 
 	for _, node := range ancestry(chat, pending) {
@@ -1251,7 +1145,7 @@ func (s *Service) buildMessages(chat *Chat, pending *Node) []provider.Message {
 			messages = append(messages, provider.Message{
 				Role: provider.RoleTool,
 				Content: []provider.Part{{
-					Type:       provider.PartToolResult,
+					Kind:       provider.PartToolResult,
 					ToolCallID: node.ToolCallID,
 					ToolName:   node.ToolName,
 					ToolOutput: node.Content,
@@ -1262,14 +1156,14 @@ func (s *Service) buildMessages(chat *Chat, pending *Node) []provider.Message {
 
 		var parts []provider.Part
 		if node.Content != "" {
-			parts = append(parts, provider.Part{Type: provider.PartText, Text: node.Content})
+			parts = append(parts, provider.Part{Kind: provider.PartText, Text: node.Content})
 		}
 		for _, image := range node.Images {
-			parts = append(parts, provider.Part{Type: provider.PartImage, URL: image})
+			parts = append(parts, provider.Part{Kind: provider.PartImage, ImageURL: image})
 		}
 		for _, call := range node.ToolCalls {
 			parts = append(parts, provider.Part{
-				Type:       provider.PartToolCall,
+				Kind:       provider.PartToolCall,
 				ToolCallID: call.ID,
 				ToolName:   call.Name,
 				ToolInput:  call.Input,
