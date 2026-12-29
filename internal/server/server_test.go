@@ -187,6 +187,18 @@ func TestIllustrateRoute(t *testing.T) {
 	if len(got.Annotations) != 0 {
 		t.Errorf("chat JSON after deleting the annotation: %+v", got.Annotations)
 	}
+
+	// The node-scoped route illustrates up to the given message.
+	pending = requestJSON[nodeDTO](t, ts, http.MethodPost, "/api/chats/"+created.ID+"/nodes/"+responseID.String()+"/illustrate", `{"guidance":"a knight"}`)
+	if pending.Type != "assistant" || !pending.Pending {
+		t.Errorf("node illustration message: got %+v, want a pending assistant message", pending)
+	}
+	if !awaitWithin(func() bool {
+		annotations := svc.GetChat(id).Annotations
+		return len(annotations) == 1 && !annotations[0].Pending && annotations[0].NodeID == responseID
+	}) {
+		t.Errorf("node illustration annotation: %+v", svc.GetChat(id).Annotations)
+	}
 }
 
 // TestImageRoute covers the image endpoint: a chat reports a node's images and

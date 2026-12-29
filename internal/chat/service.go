@@ -613,7 +613,29 @@ func (s *Service) Illustrate(chatID uuid.UUID, guidance string) (*Node, error) {
 	if target.Type != TypeAssistant || target.Pending {
 		return nil, fmt.Errorf("the chat must end with an assistant message")
 	}
+	return s.illustrate(chat, target, guidance)
+}
 
+// IllustrateNode is like Illustrate, but illustrates the chat up to the given
+// node instead of the last displayed message, so the ephemeral branch starts
+// there. It fails unless the node is a completed assistant message.
+func (s *Service) IllustrateNode(chatID, nodeID uuid.UUID, guidance string) (*Node, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	chat, target := s.lookup(chatID, nodeID)
+	if chat == nil || target == nil {
+		return nil, fmt.Errorf("chat or message not found")
+	}
+	if target.Type != TypeAssistant || target.Pending {
+		return nil, fmt.Errorf("the message to illustrate from is not a completed assistant message")
+	}
+	return s.illustrate(chat, target, guidance)
+}
+
+// illustrate starts an illustration generation on top of target. s.mu must be
+// held, and target must be a completed assistant message.
+func (s *Service) illustrate(chat *Chat, target *Node, guidance string) (*Node, error) {
 	system := &Node{ID: uuid.New(), Type: TypeSystem, Content: illustrationInstruction(guidance), Ephemeral: true}
 	chat.appendNode(target, system)
 

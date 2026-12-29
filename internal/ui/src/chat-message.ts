@@ -579,6 +579,14 @@ export class CozyChatMessage extends LitElement {
                   >
                     <lucide-refresh-cw size="18" aria-hidden="true"></lucide-refresh-cw>
                   </cozychat-button>
+                  <cozychat-button
+                    appearance="icon"
+                    aria-label="Illustrate"
+                    title="Illustrate"
+                    @click=${() => this._emit("illustrate-message", this.node.id)}
+                  >
+                    <lucide-image size="18" aria-hidden="true"></lucide-image>
+                  </cozychat-button>
                 `
               : ""
           }

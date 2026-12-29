@@ -53,6 +53,7 @@ func New(chats *chat.Service, personasDir string, uiFS fs.FS) *Server {
 	s.mux.HandleFunc("POST /api/chats/{chat}/title", s.handleSetTitle)
 	s.mux.HandleFunc("POST /api/chats/{chat}/title/generate", s.handleGenerateTitle)
 	s.mux.HandleFunc("POST /api/chats/{chat}/illustrate", s.handleIllustrate)
+	s.mux.HandleFunc("POST /api/chats/{chat}/nodes/{node}/illustrate", s.handleIllustrateNode)
 	s.mux.HandleFunc("POST /api/chats/{chat}/model", s.handleSetModel)
 	s.mux.HandleFunc("POST /api/chats/{chat}/preserve-reasoning", s.handleSetPreserveReasoning)
 	s.mux.HandleFunc("POST /api/chats/{chat}/image-model", s.handleSetImageModel)
@@ -242,6 +243,32 @@ func (s *Server) handleGenerateTitle(w http.ResponseWriter, r *http.Request) {
 	}
 
 	node, err := s.chats.GenerateTitle(chatID)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeNode(w, node)
+}
+
+// handleIllustrateNode has the LLM illustrate a chat up to the node named by
+// the {node} path value, and responds with the pending message whose tool
+// call generates the illustration.
+func (s *Server) handleIllustrateNode(w http.ResponseWriter, r *http.Request) {
+	chatID, nodeID, err := chatAndNode(r, "node")
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+
+	var body struct {
+		Guidance string `json:"guidance"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, r, fmt.Errorf("decode request body: %w", err))
+		return
+	}
+
+	node, err := s.chats.IllustrateNode(chatID, nodeID, body.Guidance)
 	if err != nil {
 		writeError(w, r, err)
 		return

@@ -865,6 +865,61 @@ func TestIllustrate(t *testing.T) {
 	}
 }
 
+// TestIllustrateNode covers illustrating up to an earlier message: the
+// ephemeral branch starts at that message, the annotation is attached to it,
+// and the generation's context stops there instead of including later turns.
+func TestIllustrateNode(t *testing.T) {
+	var requests []illustrationRequest
+	var images []txt2imgRequest
+	dbPath, personaDir := filepath.Join(t.TempDir(), "chats.db"), t.TempDir()
+	svc := newIllustrationService(t, dbPath, personaDir, "A quiet room.", 300*time.Millisecond, false, &requests, &images)
+
+	chat, err := svc.CreateChat("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, firstResponseID, err := svc.Respond(chat.ID, chat.Root().ID, "hello", nil, &Model{ID: "test/model"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitGeneration(t, svc, chat.ID, firstResponseID)
+	awaitTitle(t, svc, chat.ID)
+
+	_, secondResponseID, err := svc.Respond(chat.ID, firstResponseID, "a second message", nil, &Model{ID: "test/model"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitGeneration(t, svc, chat.ID, secondResponseID)
+
+	if _, err := svc.IllustrateNode(chat.ID, uuid.New(), ""); err == nil {
+		t.Error("illustrating a missing message succeeded")
+	}
+	if _, err := svc.IllustrateNode(chat.ID, chat.Root().ID, ""); err == nil {
+		t.Error("illustrating from the root message succeeded")
+	}
+
+	if _, err := svc.IllustrateNode(chat.ID, firstResponseID, ""); err != nil {
+		t.Fatal(err)
+	}
+	pending := awaitAnnotation(t, svc, chat.ID, true)
+	if pending.NodeID != firstResponseID {
+		t.Errorf("annotation attached to %s, want the first response %s", pending.NodeID, firstResponseID)
+	}
+
+	// The illustration completes, and its request carried only the first turn.
+	awaitAnnotation(t, svc, chat.ID, false)
+	for _, request := range requests {
+		if !request.requiresCreateImage() {
+			continue
+		}
+		for _, message := range request.Messages {
+			if strings.Contains(string(message.Content), "second") {
+				t.Errorf("illustration request included later turns: %s", message.Content)
+			}
+		}
+	}
+}
+
 // TestIllustrateFailureDropsPendingAnnotation covers an illustration whose
 // image generation fails: the error is reported on the chat, and the pending
 // annotation is dropped instead of being left pending forever.

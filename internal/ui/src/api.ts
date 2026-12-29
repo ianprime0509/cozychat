@@ -203,6 +203,9 @@ export const api = {
   /** Asks the LLM to illustrate a chat; resolves with the pending response whose tool call generates the illustration. */
   illustrate: (chatId: string, guidance: string): Promise<ChatNode> =>
     post(`chats/${chatId}/illustrate`, { guidance }),
+  /** Asks the LLM to illustrate a chat up to the given message; resolves with the pending response whose tool call generates the illustration. */
+  illustrateNode: (chatId: string, nodeId: string, guidance: string): Promise<ChatNode> =>
+    post(`chats/${chatId}/nodes/${nodeId}/illustrate`, { guidance }),
   /** Records the model selected for a chat. */
   setChatModel: (chatId: string, model: ChatModel): Promise<Chat> =>
     post(`chats/${chatId}/model`, { model }),

@@ -81,6 +81,20 @@ export class CozyChatChatView extends LitElement {
         padding: 0.4em 0.6em;
       }
 
+      .illustrate-form {
+        display: grid;
+        gap: 0.5rem;
+      }
+
+      .illustrate-form label {
+        font-weight: 600;
+      }
+
+      .illustrate-form textarea {
+        inline-size: 100%;
+        resize: vertical;
+      }
+
       .prompt-box {
         display: flex;
         flex-direction: column;
@@ -223,6 +237,14 @@ export class CozyChatChatView extends LitElement {
 
   @state()
   deleteChatOpen = false;
+
+  /** The ID of the assistant message being illustrated, when the illustration modal is open. */
+  @state()
+  illustrateTarget: string | null = null;
+
+  /** The custom instructions typed in the illustration modal, pending confirmation. */
+  @state()
+  illustrateGuidance = "";
 
   private sources = new Map<string, EventSource>();
 
@@ -618,6 +640,25 @@ export class CozyChatChatView extends LitElement {
     this._emit("chats-changed");
   }
 
+  private async _illustrateNode(nodeId: string, guidance: string): Promise<void> {
+    const chat = this.chat;
+    if (!chat) return;
+
+    const node = await api.illustrateNode(chat.id, nodeId, guidance);
+    await this._load();
+    this._subscribe(node.id);
+    this._emit("chats-changed");
+  }
+
+  private async _confirmIllustrate(): Promise<void> {
+    const nodeId = this.illustrateTarget;
+    const guidance = this.illustrateGuidance.trim();
+    this.illustrateTarget = null;
+    this.illustrateGuidance = "";
+    if (!nodeId) return;
+    await this._illustrateNode(nodeId, guidance);
+  }
+
   private async _setTitle(title: string): Promise<void> {
     await api.setChatTitle(this.chatId, title);
     await this._load();
@@ -776,6 +817,10 @@ export class CozyChatChatView extends LitElement {
         @edit-message=${(e: CustomEvent<{ id: string; content: string; images: string[] }>) => void this._editMessage(e)}
         @delete-message=${(e: CustomEvent<string>) => (this.deleteTarget = chat.nodes.find((n) => n.id === e.detail) ?? null)}
         @regenerate-message=${(e: CustomEvent<string>) => void this._regenerate(e.detail)}
+        @illustrate-message=${(e: CustomEvent<string>) => {
+          this.illustrateTarget = e.detail;
+          this.illustrateGuidance = "";
+        }}
         @delete-annotation=${(e: CustomEvent<string>) => (this.deleteAnnotationTarget = chat.annotations.find((a) => a.id === e.detail) ?? null)}
         @select-sibling=${(e: CustomEvent<string>) => void this._selectSibling(e)}
       >
@@ -1001,6 +1046,44 @@ export class CozyChatChatView extends LitElement {
                   @click=${() => void this._confirmDeleteChat()}
                 >
                   Delete
+                </cozychat-button>
+              </cozychat-modal>
+            `
+          : ""
+      }
+      ${
+        this.illustrateTarget
+          ? html`
+              <cozychat-modal
+                heading="Generate illustration"
+                @close=${() => {
+                  this.illustrateTarget = null;
+                  this.illustrateGuidance = "";
+                }}
+              >
+                <p>Generate an illustration of the conversation up to this message.</p>
+                <div class="illustrate-form">
+                  <label for="illustrate-guidance">Custom instructions (optional)</label>
+                  <textarea
+                    id="illustrate-guidance"
+                    rows="3"
+                    .value=${this.illustrateGuidance}
+                    @input=${(e: Event) =>
+                      (this.illustrateGuidance = (e.target as HTMLTextAreaElement).value)}
+                    @keydown=${(e: KeyboardEvent) => {
+                      if (e.key === "Enter" && !e.shiftKey && !softKeyboardOpen()) {
+                        e.preventDefault();
+                        void this._confirmIllustrate();
+                      }
+                    }}
+                  ></textarea>
+                </div>
+                <cozychat-button
+                  appearance="primary"
+                  slot="actions"
+                  @click=${() => void this._confirmIllustrate()}
+                >
+                  Generate
                 </cozychat-button>
               </cozychat-modal>
             `
