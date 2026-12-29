@@ -69,6 +69,80 @@ const (
 	TypeSystem Type = "system"
 )
 
+// Model is a model identified by its ID, with a flag saying whether the
+// reasoning of earlier assistant messages is sent back to it on later turns.
+// The JSON form is always an object with id and preserveReasoning; when
+// reading, a plain string is also accepted, and is read as having
+// preserveReasoning set to false. A missing preserveReasoning in an object
+// is likewise read as false.
+type Model struct {
+	ID                string `json:"id"`
+	PreserveReasoning bool   `json:"preserveReasoning"`
+}
+
+// UnmarshalJSON accepts either a string, or an object with id and an
+// optional preserveReasoning.
+func (m *Model) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*m = Model{}
+		return nil
+	}
+	var id string
+	if err := json.Unmarshal(data, &id); err == nil {
+		m.ID = id
+		m.PreserveReasoning = false
+		return nil
+	}
+	var raw struct {
+		ID                *string `json:"id"`
+		PreserveReasoning *bool   `json:"preserveReasoning"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw.ID == nil {
+		return fmt.Errorf("model: id is required")
+	}
+	m.ID = *raw.ID
+	if raw.PreserveReasoning != nil {
+		m.PreserveReasoning = *raw.PreserveReasoning
+	}
+	return nil
+}
+
+func cloneModel(m *Model) *Model {
+	if m == nil {
+		return nil
+	}
+	clone := *m
+	return &clone
+}
+
+func modelID(m *Model) string {
+	if m == nil {
+		return ""
+	}
+	return m.ID
+}
+
+func imageModelRef(id string) *Model {
+	if id == "" {
+		return nil
+	}
+	return &Model{ID: id}
+}
+
+func modelPreserve(m *Model) bool {
+	return m != nil && m.PreserveReasoning
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
 // ToolCall is a tool call requested by the LLM in an assistant message.
 type ToolCall struct {
 	ID    string          `json:"id"`
@@ -85,9 +159,11 @@ type Node struct {
 	Thinking string     `json:"thinking,omitempty"`
 	Parent   *uuid.UUID `json:"parent,omitzero"`
 
-	// Model is the model that generated an assistant node, empty while none was
-	// selected for the generation.
-	Model string `json:"model,omitempty"`
+	// Model is the model that generated an assistant node, or the image
+	// model of a tool node. It is nil while none was selected for the
+	// generation. PreserveReasoning is meaningful only for assistant
+	// nodes, and is false for tool nodes.
+	Model *Model `json:"model,omitempty"`
 
 	// Images are the data URLs of images attached to a user node, sent to the
 	// LLM alongside its content, or the data URL of the image a tool node
@@ -196,8 +272,10 @@ type Metadata struct {
 	// generated from the conversation.
 	Title string `json:"title"`
 	// Model is the model selected for the chat: the initial selection of the
-	// model selector when the chat is loaded, empty until one is selected.
-	Model string `json:"model,omitempty"`
+	// model selector when the chat is loaded, nil until one is selected. A
+	// non-nil Model with an empty ID records a preserve-reasoning
+	// preference for a chat that has no model selected.
+	Model *Model `json:"model,omitempty"`
 	// ImageModel is the image model selected for the chat: the initial
 	// selection of the image model selector when the chat is loaded, empty
 	// until one is selected.
@@ -458,13 +536,14 @@ func (c *Chat) selectChild(parent, child uuid.UUID) {
 
 // useModel records model as the model that generates node and as the model
 // selected for the chat, defaulting to the chat's current selection when none
-// was given.
-func (c *Chat) useModel(node *Node, model string) {
-	if model == "" {
+// was given, or when the given model has no ID. A given model replaces the
+// chat's selection, including its preserve-reasoning preference.
+func (c *Chat) useModel(node *Node, model *Model) {
+	if model == nil || model.ID == "" {
 		model = c.Metadata.Model
 	}
-	node.Model = model
-	c.Metadata.Model = model
+	node.Model = cloneModel(model)
+	c.Metadata.Model = cloneModel(model)
 }
 
 // deleteNode removes node and its children from the tree, forgetting the

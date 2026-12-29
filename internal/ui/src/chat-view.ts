@@ -2,7 +2,7 @@ import { LitElement, css, html, nothing } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 
 import { api, downloadChat } from "./api.ts";
-import type { Annotation, Chat, ChatNode, ModelInfo } from "./api.ts";
+import type { Annotation, Chat, ChatModel, ChatNode, ModelInfo } from "./api.ts";
 import { displayPath } from "./tree.ts";
 import { base, scrollbar } from "./styles.ts";
 import { completionsFor, parseSlashCommand } from "./slash-commands.ts";
@@ -178,6 +178,14 @@ export class CozyChatChatView extends LitElement {
   @state()
   selectedModel = "";
 
+  /** Whether the chat preserves reasoning across turns. */
+  @state()
+  preserveReasoning = false;
+
+  /** The error from saving the preserve-reasoning setting. */
+  @state()
+  preserveReasoningError = "";
+
   /** The error from loading the models or saving the model selection. */
   @state()
   modelError = "";
@@ -297,7 +305,8 @@ export class CozyChatChatView extends LitElement {
       return;
     }
     this.chat = chat;
-    this.selectedModel = chat.metadata.model ?? "";
+    this.selectedModel = chat.metadata.model?.id ?? "";
+    this.preserveReasoning = chat.metadata.model?.preserveReasoning ?? false;
     this.selectedImageModel = chat.metadata.imageModel ?? "";
     if (chat.error) this.promptError = chat.error;
     for (const node of chat.nodes) {
@@ -362,11 +371,31 @@ export class CozyChatChatView extends LitElement {
     if (!this._modelSupportsImages) this.pendingImages = [];
     if (!this.chat) return;
     try {
-      this.chat = await api.setChatModel(this.chatId, model);
+      this.chat = await api.setChatModel(this.chatId, {
+        id: model,
+        preserveReasoning: this.preserveReasoning,
+      });
       this.modelError = "";
     } catch {
       this.modelError = "Could not save the model selection.";
     }
+  }
+
+  /** Records whether the chat preserves reasoning across turns. */
+  private async _setPreserveReasoning(preserveReasoning: boolean): Promise<void> {
+    this.preserveReasoning = preserveReasoning;
+    if (!this.chat) return;
+    try {
+      this.chat = await api.setChatPreserveReasoning(this.chatId, preserveReasoning);
+      this.preserveReasoningError = "";
+    } catch {
+      this.preserveReasoningError = "Could not save the preserve-reasoning setting.";
+    }
+  }
+
+  private _model(): ChatModel | null {
+    if (!this.selectedModel) return null;
+    return { id: this.selectedModel, preserveReasoning: this.preserveReasoning };
   }
 
   /** Records the image model selected in the selector as the chat's image model. */
@@ -621,12 +650,14 @@ export class CozyChatChatView extends LitElement {
     // user had scrolled up.
     this.stickBottom = true;
 
+    const model = this._model();
+    if (!model) return;
     const { responseId } = await api.respond(
       this.chatId,
       path[path.length - 1].id,
       content,
       images,
-      this.selectedModel,
+      model,
     );
     await this._load();
     this._subscribe(responseId);
@@ -640,26 +671,16 @@ export class CozyChatChatView extends LitElement {
     const node = this.chat?.nodes.find((n) => n.id === e.detail.id);
     if (!node?.parent || !this._requireModel()) return;
 
+    const model = this._model();
+    if (!model) return;
     let streamedId: string;
     if (node.type === "assistant") {
       streamedId = (
-        await api.appendNode(
-          this.chatId,
-          node.parent,
-          node.type,
-          e.detail.content,
-          this.selectedModel,
-        )
+        await api.appendNode(this.chatId, node.parent, node.type, e.detail.content, model)
       ).id;
     } else {
       streamedId = (
-        await api.respond(
-          this.chatId,
-          node.parent,
-          e.detail.content,
-          e.detail.images,
-          this.selectedModel,
-        )
+        await api.respond(this.chatId, node.parent, e.detail.content, e.detail.images, model)
       ).responseId;
     }
 
@@ -670,7 +691,9 @@ export class CozyChatChatView extends LitElement {
 
   private async _regenerate(nodeId: string): Promise<void> {
     if (!this._requireModel()) return;
-    const node = await api.regenerate(this.chatId, nodeId, this.selectedModel);
+    const model = this._model();
+    if (!model) return;
+    const node = await api.regenerate(this.chatId, nodeId, model);
     await this._load();
     this._subscribe(node.id);
     this._emit("chats-changed");
@@ -908,11 +931,15 @@ export class CozyChatChatView extends LitElement {
                 .modelError=${this.modelError}
                 .imageModel=${this.selectedImageModel}
                 .imageModelError=${this.imageModelError}
+                .preserveReasoning=${this.preserveReasoning}
+                .preserveReasoningError=${this.preserveReasoningError}
                 @close=${() => (this.chatSettingsOpen = false)}
                 @set-title=${(e: CustomEvent<string>) => void this._setTitle(e.detail)}
                 @generate-title=${() => void this._generateTitle()}
                 @set-model=${(e: CustomEvent<string>) => void this._setModel(e.detail)}
                 @set-image-model=${(e: CustomEvent<string>) => void this._setImageModel(e.detail)}
+                @set-preserve-reasoning=${(e: CustomEvent<boolean>) =>
+                  void this._setPreserveReasoning(e.detail)}
                 @export-chat=${() => void this._exportChat()}
                 @delete-chat=${() => this._deleteChat()}
               ></cozychat-chat-settings-modal>

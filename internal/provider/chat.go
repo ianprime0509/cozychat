@@ -50,10 +50,14 @@ type Part struct {
 	ToolOutput string
 }
 
-// Message is a single message in a chat completion request.
+// Message is a single message in a chat completion request. Reasoning
+// carries the reasoning an assistant message produced, sent back as
+// reasoning_content when preserving reasoning; it is empty for other
+// messages and for assistant messages whose reasoning is not preserved.
 type Message struct {
-	Role    Role
-	Content []Part
+	Role      Role
+	Content   []Part
+	Reasoning string
 }
 
 // Tool is a function the model may call.
@@ -172,10 +176,11 @@ func marshalToolChoice(toolChoice string) json.RawMessage {
 }
 
 type wireMessage struct {
-	Role       Role           `json:"role"`
-	Content    any            `json:"content,omitempty"`
-	ToolCallID string         `json:"tool_call_id,omitempty"`
-	ToolCalls  []wireToolCall `json:"tool_calls,omitempty"`
+	Role             Role           `json:"role"`
+	Content          any            `json:"content,omitempty"`
+	ToolCallID       string         `json:"tool_call_id,omitempty"`
+	ToolCalls        []wireToolCall `json:"tool_calls,omitempty"`
+	ReasoningContent string         `json:"reasoning_content,omitempty"`
 }
 
 type wireToolCall struct {
@@ -209,6 +214,9 @@ func marshalMessages(messages []Message) []wireMessage {
 
 func marshalMessage(message Message) wireMessage {
 	wire := wireMessage{Role: message.Role}
+	if message.Role == RoleAssistant {
+		wire.ReasoningContent = message.Reasoning
+	}
 	if message.Role == RoleTool {
 		var output, toolCallID string
 		var images []string

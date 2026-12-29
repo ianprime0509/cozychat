@@ -24,8 +24,8 @@ func TestDefaultModelOptional(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Provider.DefaultModel != "" {
-		t.Errorf("default model: got %q, want none", cfg.Provider.DefaultModel)
+	if cfg.Provider.DefaultModel != nil {
+		t.Errorf("default model: got %+v, want none", cfg.Provider.DefaultModel)
 	}
 	if cfg.Provider.DefaultImageModel != "" {
 		t.Errorf("default image model: got %q, want none", cfg.Provider.DefaultImageModel)
@@ -52,6 +52,50 @@ func TestURLTrailingSlash(t *testing.T) {
 	}
 	if cfg.Provider.URL != "http://localhost:1234" {
 		t.Errorf("url: got %q, want %q", cfg.Provider.URL, "http://localhost:1234")
+	}
+}
+
+// TestDefaultModelForms covers provider.default-model as a string and as an
+// object: both forms load, preserve-reasoning defaults to true, and an
+// object without an id is rejected.
+func TestDefaultModelForms(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		yaml         string
+		wantID       string
+		wantPreserve bool
+		err          bool
+	}{
+		{name: "string", yaml: "provider:\n  url: http://localhost:1234/v1\n  default-model: test/model\n", wantID: "test/model", wantPreserve: true},
+		{name: "object omitted preserve", yaml: "provider:\n  url: http://localhost:1234/v1\n  default-model:\n    id: test/model\n", wantID: "test/model", wantPreserve: true},
+		{name: "object preserve true", yaml: "provider:\n  url: http://localhost:1234/v1\n  default-model:\n    id: test/model\n    preserve-reasoning: true\n", wantID: "test/model", wantPreserve: true},
+		{name: "object preserve false", yaml: "provider:\n  url: http://localhost:1234/v1\n  default-model:\n    id: test/model\n    preserve-reasoning: false\n", wantID: "test/model", wantPreserve: false},
+		{name: "object missing id", yaml: "provider:\n  url: http://localhost:1234/v1\n  default-model:\n    preserve-reasoning: false\n", err: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("XDG_CONFIG_HOME", dir)
+			path := filepath.Join(dir, "cozychat", "config.yaml")
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(tc.yaml), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Load()
+			if tc.err {
+				if err == nil {
+					t.Fatal("config loaded")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Provider.DefaultModel == nil || cfg.Provider.DefaultModel.ID != tc.wantID || cfg.Provider.DefaultModel.PreserveReasoning != tc.wantPreserve {
+				t.Errorf("default model: got %+v, want id %q preserve %v", cfg.Provider.DefaultModel, tc.wantID, tc.wantPreserve)
+			}
+		})
 	}
 }
 

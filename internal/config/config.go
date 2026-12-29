@@ -16,6 +16,47 @@ type Config struct {
 	Provider Provider `yaml:"provider"`
 }
 
+// Model is a model identified by its ID, with a flag saying whether the
+// reasoning of earlier assistant messages is sent back to it on later turns.
+// A model written as a plain string, or as an object that omits
+// preserve-reasoning, preserves reasoning.
+type Model struct {
+	ID                string
+	PreserveReasoning bool
+}
+
+// UnmarshalYAML accepts either a plain string, or an object with an id
+// (required) and an optional preserve-reasoning, which defaults to true.
+func (m *Model) UnmarshalYAML(value *yaml.Node) error {
+	if value.Kind == yaml.ScalarNode {
+		if value.Tag == "!!null" {
+			return fmt.Errorf("provider.default-model is required")
+		}
+		m.ID = value.Value
+		m.PreserveReasoning = true
+		return nil
+	}
+	if value.Kind != yaml.MappingNode {
+		return fmt.Errorf("provider.default-model must be a string or an object")
+	}
+	var raw struct {
+		ID                *string `yaml:"id"`
+		PreserveReasoning *bool   `yaml:"preserve-reasoning"`
+	}
+	if err := value.Decode(&raw); err != nil {
+		return err
+	}
+	if raw.ID == nil || strings.TrimSpace(*raw.ID) == "" {
+		return fmt.Errorf("provider.default-model: id is required")
+	}
+	m.ID = *raw.ID
+	m.PreserveReasoning = true
+	if raw.PreserveReasoning != nil {
+		m.PreserveReasoning = *raw.PreserveReasoning
+	}
+	return nil
+}
+
 // Provider describes the upstream model provider: the OpenAI-compatible
 // chat completions and models endpoints under /v1, and the stable-diffusion.cpp
 // txt2img endpoint under /sdapi/v1.
@@ -26,7 +67,7 @@ type Provider struct {
 	Key string `yaml:"key"`
 	// DefaultModel is the model selected when starting a new chat. When unset,
 	// a new chat has no model until one is selected.
-	DefaultModel string `yaml:"default-model"`
+	DefaultModel *Model `yaml:"default-model"`
 	// DefaultImageModel is the image model selected when starting a new chat.
 	// When unset, a new chat has no image model until one is selected.
 	DefaultImageModel string `yaml:"default-image-model"`
@@ -62,6 +103,9 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("config: provider.url is required")
 	}
 	cfg.Provider.URL = strings.TrimRight(cfg.Provider.URL, "/")
+	if cfg.Provider.DefaultModel != nil && cfg.Provider.DefaultModel.ID == "" {
+		return nil, fmt.Errorf("config: provider.default-model: id is required")
+	}
 	if cfg.Provider.MaxConcurrency < 0 {
 		return nil, fmt.Errorf("config: provider.max-concurrency must be at least 1")
 	}

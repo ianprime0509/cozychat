@@ -8,6 +8,12 @@ export interface ToolCall {
   input: unknown;
 }
 
+/** A model identified by its ID, with whether earlier reasoning is sent back to it. */
+export interface ChatModel {
+  id: string;
+  preserveReasoning: boolean;
+}
+
 export interface ChatNode {
   id: string;
   type: NodeType;
@@ -15,7 +21,7 @@ export interface ChatNode {
   thinking?: string;
   parent?: string;
   /** The model that generated an assistant message or tool result, if one was selected for it. */
-  model?: string;
+  model?: ChatModel;
   /**
    * References to the images attached to a user message, or the image a tool
    * generated, in the order they were attached.
@@ -56,7 +62,7 @@ export interface Annotation {
 export interface ChatMetadata {
   title: string;
   /** The model selected for the chat, if one has been selected. */
-  model?: string;
+  model?: ChatModel;
   /** The image model selected for the chat, if one has been selected. */
   imageModel?: string;
   selectedChildren: Record<string, string>;
@@ -198,8 +204,11 @@ export const api = {
   illustrate: (chatId: string, guidance: string): Promise<ChatNode> =>
     post(`chats/${chatId}/illustrate`, { guidance }),
   /** Records the model selected for a chat. */
-  setChatModel: (chatId: string, model: string): Promise<Chat> =>
+  setChatModel: (chatId: string, model: ChatModel): Promise<Chat> =>
     post(`chats/${chatId}/model`, { model }),
+  /** Records whether a chat preserves reasoning. */
+  setChatPreserveReasoning: (chatId: string, preserveReasoning: boolean): Promise<Chat> =>
+    post(`chats/${chatId}/preserve-reasoning`, { preserveReasoning }),
   /** Records the image model selected for a chat. */
   setChatImageModel: (chatId: string, model: string): Promise<Chat> =>
     post(`chats/${chatId}/image-model`, { model }),
@@ -208,7 +217,7 @@ export const api = {
     messageId: string,
     content: string,
     images: string[],
-    model: string,
+    model: ChatModel,
   ): Promise<{ message: ChatNode; responseId: string }> =>
     post(`chats/${chatId}/messages/${messageId}/responses`, { content, images, model }),
   stopMessage: (chatId: string, messageId: string): Promise<ChatNode> =>
@@ -218,7 +227,7 @@ export const api = {
     parent: string,
     type: NodeType,
     content: string,
-    model: string,
+    model: ChatModel,
   ): Promise<ChatNode> => post(`chats/${chatId}/nodes`, { parent, type, content, model }),
   deleteNode: (chatId: string, nodeId: string): Promise<Chat> =>
     fetch(`/api/chats/${chatId}/nodes/${nodeId}`, { method: "DELETE" }).then(async (res) => {
@@ -228,7 +237,7 @@ export const api = {
   /** Removes an annotation, such as a message's illustration, from a chat. */
   deleteAnnotation: (chatId: string, annotationId: string): Promise<Chat> =>
     req(`chats/${chatId}/annotations/${annotationId}`, { method: "DELETE" }),
-  regenerate: (chatId: string, messageId: string, model: string): Promise<ChatNode> =>
+  regenerate: (chatId: string, messageId: string, model: ChatModel): Promise<ChatNode> =>
     post(`chats/${chatId}/nodes/${messageId}/regenerate`, { model }),
   selectChild: (chatId: string, parentId: string, childId: string): Promise<Chat> =>
     post(`chats/${chatId}/nodes/${parentId}/select-child`, { child: childId }),

@@ -224,7 +224,12 @@ func (s *Service) createChatWithDefinition(definition string) (*Chat, error) {
 
 	chat := newChat(uuid.New(), "")
 	chat.appendNode(nil, &Node{ID: uuid.New(), Type: TypePersona, Content: definition})
-	chat.Metadata.Model = s.cfg.Provider.DefaultModel
+	if s.cfg.Provider.DefaultModel != nil {
+		chat.Metadata.Model = &Model{ID: s.cfg.Provider.DefaultModel.ID, PreserveReasoning: s.cfg.Provider.DefaultModel.PreserveReasoning}
+	} else {
+		// With no default model, preserve reasoning by default.
+		chat.Metadata.Model = &Model{PreserveReasoning: true}
+	}
 	chat.Metadata.ImageModel = s.cfg.Provider.DefaultImageModel
 	if err := s.store.SaveChat(chat); err != nil {
 		return nil, err
@@ -307,10 +312,10 @@ func (s *Service) ImportChat(data []byte) (*Chat, error) {
 
 // AppendNode appends a new node of the given type as a child of parent, starting
 // an LLM completion if the node is an assistant message. model is the model
-// selected for the generation of an assistant node; an empty one leaves the
-// chat's current selection in place. It returns the created node, or nil if the
-// chat or parent was not found.
-func (s *Service) AppendNode(chatID, parentID uuid.UUID, nodeType Type, content, model string) *Node {
+// selected for the generation of an assistant node; a nil or ID-less one leaves
+// the chat's current selection in place. It returns the created node, or nil if
+// the chat or parent was not found.
+func (s *Service) AppendNode(chatID, parentID uuid.UUID, nodeType Type, content string, model *Model) *Node {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -338,11 +343,11 @@ func (s *Service) AppendNode(chatID, parentID uuid.UUID, nodeType Type, content,
 // Respond appends a user message responding to the given node, starts an LLM
 // completion for it, and returns the saved user message and the ID of the
 // pending assistant response. images are the data URLs attached to the user
-// message, and model is the model selected for the response; an empty model
-// leaves the chat's current selection in place. It fails if the node to respond
+// message, and model is the model selected for the response; a nil or ID-less
+// model leaves the chat's current selection in place. It fails if the node to respond
 // to is itself a pending response, as user messages must not be children of
 // user messages and an incomplete response is not yet something to respond to.
-func (s *Service) Respond(chatID, respondToID uuid.UUID, content string, images []string, model string) (node *Node, responseID uuid.UUID, err error) {
+func (s *Service) Respond(chatID, respondToID uuid.UUID, content string, images []string, model *Model) (node *Node, responseID uuid.UUID, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -400,11 +405,11 @@ func (s *Service) StopGeneration(chatID, nodeID uuid.UUID) (*Node, error) {
 
 // Regenerate starts a fork where the assistant responds again to a message, and
 // returns the pending response node. model is the model selected for the
-// response; an empty one leaves the chat's current selection in place.
+// response; a nil or ID-less one leaves the chat's current selection in place.
 // Regenerating a user message appends the response as a child of it;
 // regenerating an assistant message appends it beside that message, as both are
 // responses to the same message.
-func (s *Service) Regenerate(chatID, messageID uuid.UUID, model string) (*Node, error) {
+func (s *Service) Regenerate(chatID, messageID uuid.UUID, model *Model) (*Node, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -493,7 +498,7 @@ func (s *Service) SelectChild(chatID, parentID, childID uuid.UUID) (*Chat, error
 
 // SetModel records model as the model selected for a chat and returns the
 // updated chat.
-func (s *Service) SetModel(chatID uuid.UUID, model string) (*Chat, error) {
+func (s *Service) SetModel(chatID uuid.UUID, model *Model) (*Chat, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -501,7 +506,24 @@ func (s *Service) SetModel(chatID uuid.UUID, model string) (*Chat, error) {
 	if chat == nil {
 		return nil, fmt.Errorf("chat not found")
 	}
-	chat.Metadata.Model = model
+	if model != nil {
+		chat.Metadata.Model = cloneModel(model)
+	}
+	s.save(chat)
+	return chat.snapshot(), nil
+}
+
+// SetPreserveReasoning records whether a chat preserves reasoning and
+// returns the updated chat, leaving its model ID unchanged.
+func (s *Service) SetPreserveReasoning(chatID uuid.UUID, preserve bool) (*Chat, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	chat := s.chats[chatID.String()]
+	if chat == nil {
+		return nil, fmt.Errorf("chat not found")
+	}
+	chat.Metadata.Model = &Model{ID: modelID(chat.Metadata.Model), PreserveReasoning: preserve}
 	s.save(chat)
 	return chat.snapshot(), nil
 }
@@ -598,7 +620,7 @@ func (s *Service) Illustrate(chatID uuid.UUID, guidance string) (*Node, error) {
 	annotation := &Annotation{ID: uuid.New(), Type: AnnotationTypeImage, NodeID: target.ID, Pending: true}
 	chat.Annotations = append(chat.Annotations, annotation)
 
-	response := &Node{ID: uuid.New(), Type: TypeAssistant, Pending: true, Model: chat.Metadata.Model, Ephemeral: true}
+	response := &Node{ID: uuid.New(), Type: TypeAssistant, Pending: true, Model: cloneModel(chat.Metadata.Model), Ephemeral: true}
 	chat.appendNode(system, response)
 	s.save(chat)
 
@@ -638,7 +660,7 @@ func (s *Service) generateTitle(chat *Chat, respondTo *Node) *Node {
 	system := &Node{ID: uuid.New(), Type: TypeSystem, Content: titleInstruction, Ephemeral: true}
 	chat.appendNode(respondTo, system)
 
-	response := &Node{ID: uuid.New(), Type: TypeAssistant, Pending: true, Model: chat.Metadata.Model, Ephemeral: true}
+	response := &Node{ID: uuid.New(), Type: TypeAssistant, Pending: true, Model: cloneModel(chat.Metadata.Model), Ephemeral: true}
 	chat.appendNode(system, response)
 	s.save(chat)
 
@@ -765,10 +787,7 @@ func (s *Service) runGeneration(chat *Chat, node *Node, gen *generation, ctx con
 // generation has already taken. Only completions that run to the end
 // report their stream errors.
 func (s *Service) streamCompletion(chat *Chat, node *Node, gen *generation, ctx context.Context, step int) *Node {
-	model := node.Model
-	if model == "" {
-		model = s.cfg.Provider.DefaultModel
-	}
+	model, preserveReasoning := s.effectiveModel(node)
 	var toolChoice string
 	if gen.annotation != nil && step == 0 {
 		// The illustration must produce an image: require the tool that makes one.
@@ -788,7 +807,7 @@ func (s *Service) streamCompletion(chat *Chat, node *Node, gen *generation, ctx 
 			log.Printf("cozychat: checking whether model %q supports images: %v", model, err)
 		}
 	}
-	err := s.provider.Stream(ctx, model, s.buildMessages(chat, node, supportsImages), []provider.Tool{createImageTool}, toolChoice, func(chunk provider.Chunk) bool {
+	err := s.provider.Stream(ctx, model, s.buildMessages(chat, node, supportsImages, preserveReasoning), []provider.Tool{createImageTool}, toolChoice, func(chunk provider.Chunk) bool {
 		received = true
 		switch chunk.Type {
 		case provider.ChunkText:
@@ -873,7 +892,7 @@ func (s *Service) completeToolStep(chat *Chat, node *Node, gen *generation, tool
 			Type:       TypeTool,
 			ToolCallID: call.ID,
 			ToolName:   call.Name,
-			Model:      imageModel,
+			Model:      imageModelRef(imageModel),
 			Pending:    true,
 			Ephemeral:  node.Ephemeral,
 		}
@@ -941,7 +960,7 @@ func (s *Service) completeToolStep(chat *Chat, node *Node, gen *generation, tool
 		s.mu.Unlock()
 		return nil
 	}
-	response := &Node{ID: uuid.New(), Type: TypeAssistant, Pending: true, Model: node.Model, Ephemeral: node.Ephemeral}
+	response := &Node{ID: uuid.New(), Type: TypeAssistant, Pending: true, Model: cloneModel(node.Model), Ephemeral: node.Ephemeral}
 	s.mu.Lock()
 	delete(s.generations, last.ID)
 	s.generations[response.ID] = gen
@@ -1142,6 +1161,22 @@ func (s *Service) hasToolImage(chat *Chat, pending *Node) bool {
 	return false
 }
 
+// effectiveModel returns the model ID a pending node generates with, and
+// whether reasoning is preserved for it. The node's own model wins when it
+// has an ID; otherwise the configured default is used, defaulting to
+// preserving reasoning when there is no default model. A node whose model
+// has no ID but records a preserve-reasoning preference keeps that
+// preference.
+func (s *Service) effectiveModel(node *Node) (string, bool) {
+	if node.Model != nil && node.Model.ID != "" {
+		return node.Model.ID, node.Model.PreserveReasoning
+	}
+	if s.cfg.Provider.DefaultModel != nil {
+		return s.cfg.Provider.DefaultModel.ID, s.cfg.Provider.DefaultModel.PreserveReasoning
+	}
+	return "", modelPreserve(node.Model)
+}
+
 // buildMessages assembles the LLM conversation: the system prompt, followed by
 // the messages from the root down to the pending node, following parent links
 // so that a generation keeps its context even when the user switches branches
@@ -1149,7 +1184,9 @@ func (s *Service) hasToolImage(chat *Chat, pending *Node) bool {
 // are sent with the tool calls they requested as tool call parts, and tool
 // nodes as the tool results for them. A tool node's image is included in its
 // result only when supportsImages reports that the model can see images.
-func (s *Service) buildMessages(chat *Chat, pending *Node, supportsImages bool) []provider.Message {
+// When preserveReasoning is set, assistant nodes' reasoning is sent back
+// as reasoning_content.
+func (s *Service) buildMessages(chat *Chat, pending *Node, supportsImages bool, preserveReasoning bool) []provider.Message {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1199,10 +1236,14 @@ func (s *Service) buildMessages(chat *Chat, pending *Node, supportsImages bool) 
 				ToolInput:  call.Input,
 			})
 		}
-		messages = append(messages, provider.Message{
+		message := provider.Message{
 			Role:    providerRole(node.Type),
 			Content: parts,
-		})
+		}
+		if node.Type == TypeAssistant && preserveReasoning && node.Thinking != "" {
+			message.Reasoning = node.Thinking
+		}
+		messages = append(messages, message)
 	}
 	return messages
 }

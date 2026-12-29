@@ -89,6 +89,31 @@ export class CozyChatChatSettingsModal extends LitElement {
         color: var(--muted);
       }
 
+      .checkbox-row {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        inline-size: 100%;
+        cursor: pointer;
+      }
+
+      .checkbox-row input[type="checkbox"] {
+        inline-size: 1.1em;
+        block-size: 1.1em;
+        accent-color: var(--accent);
+      }
+
+      .checkbox-row input[type="checkbox"]:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+
+      .setting-description {
+        margin: 0;
+        font-size: 0.85rem;
+        color: var(--muted);
+      }
+
       [role="alert"] {
         font-size: 0.8rem;
         color: var(--muted);
@@ -123,6 +148,14 @@ export class CozyChatChatSettingsModal extends LitElement {
   /** The error from saving the image model selection. */
   @property({ attribute: "image-model-error" })
   imageModelError = "";
+
+  /** Whether the chat preserves reasoning across turns. */
+  @property({ type: Boolean, attribute: "preserve-reasoning" })
+  preserveReasoning = false;
+
+  /** The error from saving the preserve-reasoning setting. */
+  @property({ attribute: "preserve-reasoning-error" })
+  preserveReasoningError = "";
 
   /** The title being edited, once the edit has started. */
   @state()
@@ -240,6 +273,26 @@ export class CozyChatChatSettingsModal extends LitElement {
               </select>
               ${this.modelError ? html`<span role="alert">${this.modelError}</span>` : nothing}
             </div>
+          </div>
+          <div class="setting">
+            <label class="checkbox-row" for="preserve-reasoning">
+              <input
+                id="preserve-reasoning"
+                type="checkbox"
+                .checked=${this.preserveReasoning}
+                @change=${(e: Event) =>
+                  this._emit("set-preserve-reasoning", (e.target as HTMLInputElement).checked)}
+              />
+              <span>Preserve reasoning</span>
+            </label>
+            <p class="setting-description">
+              Send previous reasoning back to the model on later turns.
+            </p>
+            ${
+              this.preserveReasoningError
+                ? html`<span role="alert">${this.preserveReasoningError}</span>`
+                : nothing
+            }
           </div>
           <div class="setting">
             <label class="setting-label" for="image-model-select">Image model</label>

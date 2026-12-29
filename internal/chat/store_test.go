@@ -1,20 +1,31 @@
 package chat
 
 import (
+	"database/sql"
 	"encoding/json"
 	"maps"
 	"reflect"
 	"testing"
+	"time"
 
 	"uuid"
+
+	_ "modernc.org/sqlite"
 )
+
+func modelsEqual(a, b *Model) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
 
 // buildPersistedChat creates a chat with a persona root, a user message with
 // images, an assistant response with thinking and a tool call, the tool node
 // the call produces, an annotation on the user message, and a selection.
 func buildPersistedChat() *Chat {
 	chat := newChat(uuid.New(), "A Quiet Room")
-	chat.Metadata.Model = "test/model"
+	chat.Metadata.Model = &Model{ID: "test/model"}
 	chat.Metadata.ImageModel = "test/image"
 
 	root := &Node{ID: uuid.New(), Type: TypePersona, Content: "You are a test persona."}
@@ -26,7 +37,7 @@ func buildPersistedChat() *Chat {
 		Type:      TypeAssistant,
 		Content:   "Hello",
 		Thinking:  "Hmm",
-		Model:     "test/model",
+		Model:     &Model{ID: "test/model"},
 		ToolCalls: []ToolCall{{ID: "call_1", Name: "create-image", Input: json.RawMessage(`{"prompt":"a room"}`)}},
 	}
 	chat.appendNode(user, assistant)
@@ -34,7 +45,7 @@ func buildPersistedChat() *Chat {
 		ID:         uuid.New(),
 		Type:       TypeTool,
 		Content:    "The image was generated successfully.",
-		Model:      "test/image",
+		Model:      &Model{ID: "test/image"},
 		ToolCallID: "call_1",
 		ToolName:   "create-image",
 		Images:     []string{"data:image/png;base64,bb=="},
@@ -58,7 +69,7 @@ func assertPersistedChat(t *testing.T, got, want *Chat) {
 	if got == nil {
 		t.Fatal("chat not found")
 	}
-	if got.Metadata.Title != want.Metadata.Title || got.Metadata.Model != want.Metadata.Model ||
+	if got.Metadata.Title != want.Metadata.Title || !modelsEqual(got.Metadata.Model, want.Metadata.Model) ||
 		got.Metadata.ImageModel != want.Metadata.ImageModel {
 		t.Errorf("metadata: got %+v, want %+v", got.Metadata, want.Metadata)
 	}
@@ -71,7 +82,7 @@ func assertPersistedChat(t *testing.T, got, want *Chat) {
 	for i, wantNode := range want.Nodes {
 		gotNode := got.Nodes[i]
 		if gotNode.ID != wantNode.ID || gotNode.Type != wantNode.Type || gotNode.Content != wantNode.Content ||
-			gotNode.Thinking != wantNode.Thinking || gotNode.Model != wantNode.Model ||
+			gotNode.Thinking != wantNode.Thinking || !modelsEqual(gotNode.Model, wantNode.Model) ||
 			gotNode.ToolCallID != wantNode.ToolCallID || gotNode.ToolName != wantNode.ToolName {
 			t.Errorf("node %d: got %+v, want %+v", i, gotNode, wantNode)
 		}
@@ -166,6 +177,65 @@ func TestStoreDeleteChat(t *testing.T) {
 	if len(chats) != 0 {
 		t.Errorf("chats after delete: %+v", chats)
 	}
+}
+
+// TestStoreMigration adds the model_preserve_reasoning columns to a
+// database written by the previous schema and reads its chats as not
+// preserving reasoning.
+func TestStoreMigration(t *testing.T) {
+	path := t.TempDir() + "/old.db"
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE chats (
+		id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '',
+		image_model TEXT NOT NULL DEFAULT '', updated TEXT NOT NULL);
+		CREATE TABLE nodes (
+			id TEXT PRIMARY KEY, chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+			type TEXT NOT NULL, content TEXT NOT NULL DEFAULT '', thinking TEXT NOT NULL DEFAULT '',
+			parent TEXT, model TEXT NOT NULL DEFAULT '', images TEXT NOT NULL DEFAULT '[]',
+			tool_calls TEXT NOT NULL DEFAULT '[]', tool_call_id TEXT NOT NULL DEFAULT '',
+			tool_name TEXT NOT NULL DEFAULT '', seq INTEGER NOT NULL);`); err != nil {
+		t.Fatal(err)
+	}
+	chatID := uuid.New()
+	if _, err := db.Exec(`INSERT INTO chats (id, title, model, image_model, updated) VALUES (?, 'Old', 'test/model', '', ?)`,
+		chatID.String(), time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO nodes (id, chat_id, type, content, thinking, parent, model, images, tool_calls, tool_call_id, tool_name, seq)
+		VALUES (?, ?, 'assistant', 'Hi', 'Hmm', NULL, 'test/model', '[]', '[]', '', '', 0)`,
+		uuid.New().String(), chatID.String()); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	store, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	chats, err := store.LoadChats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat := chats[chatID.String()]
+	if chat == nil || modelID(chat.Metadata.Model) != "test/model" || modelPreserve(chat.Metadata.Model) {
+		t.Errorf("migrated chat model: %+v", chat)
+	}
+	if len(chat.Nodes) != 1 || modelID(chat.Nodes[0].Model) != "test/model" || modelPreserve(chat.Nodes[0].Model) {
+		t.Errorf("migrated node model: %+v", chat.Nodes)
+	}
+	// Opening again must not re-run the migration.
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
 }
 
 func TestStoreInsertChat(t *testing.T) {

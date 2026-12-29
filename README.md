@@ -15,7 +15,7 @@ Add a configuration file in `~/.config/cozychat/config.yaml`:
 provider:
   url: http://your-llama-swap.local:8080
   key: XXXXXX                                    # optional
-  default-model: your-favorite-model             # optional
+  default-model: your-favorite-model             # optional; may instead be an object: {id: your-favorite-model, preserve-reasoning: false} (preserve-reasoning defaults to true)
   default-image-model: your-favorite-image-model # optional
   max-concurrency: 10                            # optional (default 10)
 ```

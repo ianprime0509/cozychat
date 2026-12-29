@@ -186,6 +186,35 @@ func TestStreamRequestShape(t *testing.T) {
 	}
 }
 
+func TestStreamRequestIncludesReasoningContent(t *testing.T) {
+	var got struct {
+		Messages []struct {
+			Role             string  `json:"role"`
+			ReasoningContent *string `json:"reasoning_content"`
+		} `json:"messages"`
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Errorf("decode request: %v", err)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	err := newTestProvider(srv.URL, 1).Stream(t.Context(), "test/model", []Message{
+		{Role: RoleAssistant, Content: []Part{{Kind: PartText, Text: "hi"}}, Reasoning: "secret"},
+		{Role: RoleUser, Content: []Part{{Kind: PartText, Text: "again"}}},
+	}, nil, "", func(Chunk) bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Messages) != 2 || got.Messages[0].ReasoningContent == nil || *got.Messages[0].ReasoningContent != "secret" || got.Messages[1].ReasoningContent != nil {
+		t.Errorf("reasoning_content: %+v", got.Messages)
+	}
+}
+
 func TestGenerateImage(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/sdapi/v1/txt2img" {

@@ -316,6 +316,29 @@ func unmarshalNodes(t *testing.T, data []byte) []nodeDTO {
 	return got.Nodes
 }
 
+func TestModelJSONForms(t *testing.T) {
+	var m Model
+	if err := json.Unmarshal([]byte(`"test/model"`), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.ID != "test/model" || m.PreserveReasoning {
+		t.Errorf("string model: got %+v, want id test/model preserve false", m)
+	}
+	if err := json.Unmarshal([]byte(`{"id":"test/model","preserveReasoning":true}`), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.ID != "test/model" || !m.PreserveReasoning {
+		t.Errorf("object model: got %+v, want preserve true", m)
+	}
+	data, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != `{"id":"test/model","preserveReasoning":true}` {
+		t.Errorf("marshaled model: got %s, want object form", data)
+	}
+}
+
 func equal(a, b []string) bool {
 	if len(a) != len(b) {
 		return false

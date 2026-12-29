@@ -47,7 +47,7 @@ func newRecordingService(t *testing.T, dbPath, personaDir, reply string, receive
 	if err := os.WriteFile(filepath.Join(personaDir, "test.md"), []byte("You are a test persona."), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	svc, err := NewService(t.Context(), &config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: "test/model"}}, dbPath, personaDir)
+	svc, err := NewService(t.Context(), &config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, dbPath, personaDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func newTestService(t *testing.T, dbPath, personaDir string, chunkDelay time.Dur
 	if err := os.WriteFile(filepath.Join(personaDir, "test.md"), []byte("You are a test persona."), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	svc, err := NewService(t.Context(), &config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: "test/model"}}, dbPath, personaDir)
+	svc, err := NewService(t.Context(), &config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, dbPath, personaDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func TestStoppedResponseKeepsStreamedContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hi", nil, "test/model")
+	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hi", nil, &Model{ID: "test/model"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,12 +214,12 @@ func TestRespondToPendingMessageFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hi", nil, "test/model")
+	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hi", nil, &Model{ID: "test/model"})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if _, _, err := svc.Respond(chat.ID, responseID, "and then", nil, "test/model"); err == nil {
+	if _, _, err := svc.Respond(chat.ID, responseID, "and then", nil, &Model{ID: "test/model"}); err == nil {
 		t.Error("responding to a pending message succeeded")
 	}
 	if got := svc.GetChat(chat.ID); len(got.Nodes) != 3 {
@@ -265,7 +265,7 @@ func TestUserMessageImagesPersistedAndSent(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(personaDir, "test.md"), []byte("You are a test persona."), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	svc, err := NewService(t.Context(), &config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: "test/model"}}, dbPath, personaDir)
+	svc, err := NewService(t.Context(), &config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, dbPath, personaDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +276,7 @@ func TestUserMessageImagesPersistedAndSent(t *testing.T) {
 		t.Fatal(err)
 	}
 	images := []string{"data:image/png;base64,aa==", "data:image/png;base64,bb=="}
-	user, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hi", images, "test/model")
+	user, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hi", images, &Model{ID: "test/model"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -461,7 +461,7 @@ func newToolService(t *testing.T, dbPath, personaDir, reply string, requests *[]
 		t.Fatal(err)
 	}
 	svc, err := NewService(t.Context(), &config.Config{Provider: config.Provider{
-		URL: llm.URL, DefaultModel: "test/model", DefaultImageModel: "test/image",
+		URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}, DefaultImageModel: "test/image",
 	}}, dbPath, personaDir)
 	if err != nil {
 		t.Fatal(err)
@@ -489,7 +489,7 @@ func TestCreateImageToolLoop(t *testing.T) {
 	if chat.Metadata.ImageModel != "test/image" {
 		t.Errorf("image model of a new chat: got %q, want the configured default", chat.Metadata.ImageModel)
 	}
-	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "draw me a room", nil, "test/model")
+	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "draw me a room", nil, &Model{ID: "test/model"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -537,8 +537,8 @@ func TestCreateImageToolLoop(t *testing.T) {
 	if tool.ToolCallID != "call_1" || tool.ToolName != "create-image" {
 		t.Errorf("tool node identification: %+v", tool)
 	}
-	if tool.Model != "test/image" {
-		t.Errorf("tool node model: got %q, want %q", tool.Model, "test/image")
+	if modelID(tool.Model) != "test/image" {
+		t.Errorf("tool node model: got %q, want %q", modelID(tool.Model), "test/image")
 	}
 	if tool.Content != "The image was generated successfully." {
 		t.Errorf("tool node content: got %q", tool.Content)
@@ -550,8 +550,8 @@ func TestCreateImageToolLoop(t *testing.T) {
 	if final.Parent == nil || *final.Parent != tool.ID {
 		t.Errorf("final response parent: got %v, want the tool node %s", final.Parent, tool.ID)
 	}
-	if final.Content != "Here is your image." || final.Model != "test/model" {
-		t.Errorf("final response: content %q, model %q", final.Content, final.Model)
+	if final.Content != "Here is your image." || modelID(final.Model) != "test/model" {
+		t.Errorf("final response: content %q, model %q", final.Content, modelID(final.Model))
 	}
 
 	mu.Lock()
@@ -699,7 +699,7 @@ func newIllustrationService(t *testing.T, dbPath, personaDir, reply string, imag
 		t.Fatal(err)
 	}
 	svc, err := NewService(t.Context(), &config.Config{Provider: config.Provider{
-		URL: llm.URL, DefaultModel: "test/model", DefaultImageModel: "test/image",
+		URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}, DefaultImageModel: "test/image",
 	}}, dbPath, personaDir)
 	if err != nil {
 		t.Fatal(err)
@@ -742,7 +742,7 @@ func TestIllustrate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hello", nil, "test/model")
+	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hello", nil, &Model{ID: "test/model"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -878,7 +878,7 @@ func TestIllustrateFailureDropsPendingAnnotation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hello", nil, "test/model")
+	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hello", nil, &Model{ID: "test/model"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -917,7 +917,7 @@ func TestDeleteAnnotation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hello", nil, "test/model")
+	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hello", nil, &Model{ID: "test/model"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -987,7 +987,7 @@ func TestGenerateTitleAfterIllustration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hello", nil, "test/model")
+	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hello", nil, &Model{ID: "test/model"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1080,7 +1080,7 @@ func TestStoppedToolGeneration(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(personaDir, "test.md"), []byte("You are a test persona."), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	svc, err := NewService(t.Context(), &config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: "test/model", DefaultImageModel: "test/image"}}, dbPath, personaDir)
+	svc, err := NewService(t.Context(), &config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}, DefaultImageModel: "test/image"}}, dbPath, personaDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1090,7 +1090,7 @@ func TestStoppedToolGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "draw me a room", nil, "test/model")
+	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "draw me a room", nil, &Model{ID: "test/model"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1193,7 +1193,7 @@ func TestToolStepsAreLimited(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc, err := NewService(t.Context(), &config.Config{Provider: config.Provider{
-		URL: llm.URL, DefaultModel: "test/model", DefaultImageModel: "test/image",
+		URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}, DefaultImageModel: "test/image",
 	}}, dbPath, personaDir)
 	if err != nil {
 		t.Fatal(err)
@@ -1204,7 +1204,7 @@ func TestToolStepsAreLimited(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = svc.Respond(chat.ID, chat.Root().ID, "draw me a room", nil, "test/model")
+	_, _, err = svc.Respond(chat.ID, chat.Root().ID, "draw me a room", nil, &Model{ID: "test/model"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1262,7 +1262,7 @@ func TestRegenerateUserMessageAppendsResponse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	user, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hi", nil, "test/model")
+	user, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hi", nil, &Model{ID: "test/model"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1271,7 +1271,7 @@ func TestRegenerateUserMessageAppendsResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	response, err := svc.Regenerate(chat.ID, user.ID, "test/model")
+	response, err := svc.Regenerate(chat.ID, user.ID, &Model{ID: "test/model"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1318,7 +1318,7 @@ func TestStreamedResponseIsReported(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc, err := NewService(context.Background(),
-		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: "test/model"}}, filepath.Join(t.TempDir(), "chats.db"), personas)
+		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, filepath.Join(t.TempDir(), "chats.db"), personas)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1328,7 +1328,7 @@ func TestStreamedResponseIsReported(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hi", nil, "test/model")
+	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hi", nil, &Model{ID: "test/model"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1385,7 +1385,7 @@ func TestStreamedThinkingIsStoredSeparately(t *testing.T) {
 	}
 	dbPath := filepath.Join(t.TempDir(), "chats.db")
 	svc, err := NewService(context.Background(),
-		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: "test/model"}}, dbPath, personas)
+		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, dbPath, personas)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1395,7 +1395,7 @@ func TestStreamedThinkingIsStoredSeparately(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hi", nil, "test/model")
+	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hi", nil, &Model{ID: "test/model"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1496,7 +1496,7 @@ func TestModelSelectionAndRecording(t *testing.T) {
 	}
 	dbPath := filepath.Join(t.TempDir(), "chats.db")
 	svc, err := NewService(t.Context(),
-		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: "test/default"}}, dbPath, personas)
+		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/default", PreserveReasoning: true}}}, dbPath, personas)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1506,29 +1506,29 @@ func TestModelSelectionAndRecording(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if chat.Metadata.Model != "test/default" {
-		t.Errorf("model of a new chat: got %q, want the configured default", chat.Metadata.Model)
+	if modelID(chat.Metadata.Model) != "test/default" {
+		t.Errorf("model of a new chat: got %q, want the configured default", modelID(chat.Metadata.Model))
 	}
 
-	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hi", nil, "chosen/model")
+	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hi", nil, &Model{ID: "chosen/model"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := svc.GetChat(chat.ID).Metadata.Model; got != "chosen/model" {
-		t.Errorf("chat's selected model after responding: got %q, want %q", got, "chosen/model")
+	if got := svc.GetChat(chat.ID).Metadata.Model; modelID(got) != "chosen/model" {
+		t.Errorf("chat's selected model after responding: got %q, want %q", modelID(got), "chosen/model")
 	}
 	awaitGeneration(t, svc, chat.ID, responseID)
-	if got := svc.GetChat(chat.ID).Node(responseID); got.Model != "chosen/model" {
-		t.Errorf("response's model: got %q, want %q", got.Model, "chosen/model")
+	if got := svc.GetChat(chat.ID).Node(responseID); modelID(got.Model) != "chosen/model" {
+		t.Errorf("response's model: got %q, want %q", modelID(got.Model), "chosen/model")
 	}
 
-	regenerated, err := svc.Regenerate(chat.ID, responseID, "other/model")
+	regenerated, err := svc.Regenerate(chat.ID, responseID, &Model{ID: "other/model"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	awaitGeneration(t, svc, chat.ID, regenerated.ID)
-	if got := svc.GetChat(chat.ID).Node(regenerated.ID); got.Model != "other/model" {
-		t.Errorf("regenerated response's model: got %q, want %q", got.Model, "other/model")
+	if got := svc.GetChat(chat.ID).Node(regenerated.ID); modelID(got.Model) != "other/model" {
+		t.Errorf("regenerated response's model: got %q, want %q", modelID(got.Model), "other/model")
 	}
 
 	// The title generation that followed the first response ran with the model
@@ -1540,21 +1540,108 @@ func TestModelSelectionAndRecording(t *testing.T) {
 	}
 	mu.Unlock()
 
-	if _, err := svc.SetModel(chat.ID, "persisted/model"); err != nil {
+	if _, err := svc.SetModel(chat.ID, &Model{ID: "persisted/model"}); err != nil {
 		t.Fatal(err)
 	}
-	_, responseID, err = svc.Respond(chat.ID, regenerated.ID, "and then", nil, "")
+	_, responseID, err = svc.Respond(chat.ID, regenerated.ID, "and then", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	awaitGeneration(t, svc, chat.ID, responseID)
-	if got := svc.GetChat(chat.ID).Node(responseID); got.Model != "persisted/model" {
-		t.Errorf("response's model with none given: got %q, want the chat's selection", got.Model)
+	if got := svc.GetChat(chat.ID).Node(responseID); modelID(got.Model) != "persisted/model" {
+		t.Errorf("response's model with none given: got %q, want the chat's selection", modelID(got.Model))
 	}
 
 	reloaded := newTestService(t, dbPath, personas, time.Second)
-	if got := reloaded.GetChat(chat.ID); got == nil || got.Metadata.Model != "persisted/model" {
+	if got := reloaded.GetChat(chat.ID); got == nil || modelID(got.Metadata.Model) != "persisted/model" {
 		t.Errorf("selected model after reload: %+v", got)
+	}
+}
+
+// TestPreserveReasoning covers sending earlier reasoning back on a later
+// turn: when the chat preserves reasoning, the next request carries the
+// first response's reasoning_content; when it does not, it does not.
+func TestPreserveReasoning(t *testing.T) {
+	for _, preserve := range []bool{true, false} {
+		t.Run(fmt.Sprintf("preserve=%v", preserve), func(t *testing.T) {
+			var mu sync.Mutex
+			var requests []struct {
+				Messages []struct {
+					Role             string  `json:"role"`
+					ReasoningContent *string `json:"reasoning_content"`
+				} `json:"messages"`
+			}
+			var count int
+			llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request struct {
+					Messages []struct {
+						Role             string  `json:"role"`
+						ReasoningContent *string `json:"reasoning_content"`
+					} `json:"messages"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Errorf("decode LLM request: %v", err)
+					return
+				}
+				mu.Lock()
+				requests = append(requests, request)
+				count++
+				first := count == 1
+				mu.Unlock()
+				w.Header().Set("Content-Type", "text/event-stream")
+				if first {
+					fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"secret thinking\"}}]}\n\n")
+				}
+				fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n")
+				w.(http.Flusher).Flush()
+			}))
+			defer llm.Close()
+
+			personas := t.TempDir()
+			if err := os.WriteFile(filepath.Join(personas, "test.md"), []byte("You are a test persona."), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			svc, err := NewService(t.Context(), &config.Config{Provider: config.Provider{
+				URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: preserve},
+			}}, filepath.Join(t.TempDir(), "chats.db"), personas)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer svc.Shutdown()
+
+			chat, err := svc.CreateChat("test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := svc.SetTitle(chat.ID, "Test"); err != nil {
+				t.Fatal(err)
+			}
+			_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hi", nil, &Model{ID: "test/model", PreserveReasoning: preserve})
+			if err != nil {
+				t.Fatal(err)
+			}
+			awaitGeneration(t, svc, chat.ID, responseID)
+			_, secondID, err := svc.Respond(chat.ID, responseID, "and then", nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			awaitGeneration(t, svc, chat.ID, secondID)
+
+			mu.Lock()
+			defer mu.Unlock()
+			if len(requests) < 2 {
+				t.Fatalf("LLM requests: got %d, want at least 2", len(requests))
+			}
+			found := false
+			for _, msg := range requests[1].Messages {
+				if msg.Role == "assistant" && msg.ReasoningContent != nil && *msg.ReasoningContent == "secret thinking" {
+					found = true
+				}
+			}
+			if found != preserve {
+				t.Errorf("second request preserved reasoning: got %v, want %v", found, preserve)
+			}
+		})
 	}
 }
 
@@ -1576,7 +1663,7 @@ func TestTitleGeneratedAfterFirstResponse(t *testing.T) {
 		t.Errorf("title of a new chat: got %q, want none", chat.Metadata.Title)
 	}
 
-	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hi", nil, "test/model")
+	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hi", nil, &Model{ID: "test/model"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1668,7 +1755,7 @@ func TestTitleGenerationWithToolCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc, err := NewService(t.Context(), &config.Config{Provider: config.Provider{
-		URL: llm.URL, DefaultModel: "test/model", DefaultImageModel: "test/image",
+		URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}, DefaultImageModel: "test/image",
 	}}, dbPath, personaDir)
 	if err != nil {
 		t.Fatal(err)
@@ -1679,7 +1766,7 @@ func TestTitleGenerationWithToolCall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hi", nil, "test/model")
+	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hi", nil, &Model{ID: "test/model"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1726,7 +1813,7 @@ func TestAutoTitleSkippedWhenTitleSet(t *testing.T) {
 	if _, err := svc.SetTitle(chat.ID, "An Explicit Title"); err != nil {
 		t.Fatal(err)
 	}
-	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hi", nil, "test/model")
+	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hi", nil, &Model{ID: "test/model"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1755,7 +1842,7 @@ func TestGenerateTitleOnDemand(t *testing.T) {
 	if _, err := svc.SetTitle(chat.ID, "An Explicit Title"); err != nil {
 		t.Fatal(err)
 	}
-	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hi", nil, "test/model")
+	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hi", nil, &Model{ID: "test/model"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1775,7 +1862,7 @@ func TestGenerateTitleOnDemand(t *testing.T) {
 
 	// The user message is appended on top of the last displayed message, the
 	// title branch being hidden under a system message of its own.
-	if svc.AppendNode(chat.ID, responseID, TypeUser, "and then", "") == nil {
+	if svc.AppendNode(chat.ID, responseID, TypeUser, "and then", nil) == nil {
 		t.Fatal("append node returned nothing")
 	}
 	if _, err := svc.GenerateTitle(chat.ID); err == nil {
@@ -1802,7 +1889,7 @@ func TestFailedGenerationDropsEmptyResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc, err := NewService(context.Background(),
-		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: "test/model"}}, dbPath, personaDir)
+		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, dbPath, personaDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1812,7 +1899,7 @@ func TestFailedGenerationDropsEmptyResponse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hi", nil, "test/model")
+	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hi", nil, &Model{ID: "test/model"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1871,7 +1958,7 @@ func TestMidStreamErrorKeepsPartialContent(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc, err := NewService(context.Background(),
-		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: "test/model"}}, dbPath, personaDir)
+		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, dbPath, personaDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1881,7 +1968,7 @@ func TestMidStreamErrorKeepsPartialContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hi", nil, "test/model")
+	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hi", nil, &Model{ID: "test/model"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1933,7 +2020,7 @@ func TestDeleteChatRemovesChat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hi", nil, "test/model")
+	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hi", nil, &Model{ID: "test/model"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1970,7 +2057,7 @@ func TestDeleteChatDuringGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = svc.Respond(chat.ID, chat.Root().ID, "hi", nil, "test/model")
+	_, _, err = svc.Respond(chat.ID, chat.Root().ID, "hi", nil, &Model{ID: "test/model"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2023,7 +2110,7 @@ func TestQueuedGenerationsWaitForSlots(t *testing.T) {
 				t.Fatal(err)
 			}
 			svc, err := NewService(t.Context(), &config.Config{
-				Provider: config.Provider{URL: llm.URL, DefaultModel: "test/model", MaxConcurrency: limit},
+				Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}, MaxConcurrency: limit},
 			}, filepath.Join(t.TempDir(), "chats.db"), personaDir)
 			if err != nil {
 				t.Fatal(err)
@@ -2041,7 +2128,7 @@ func TestQueuedGenerationsWaitForSlots(t *testing.T) {
 
 			responses := map[uuid.UUID]uuid.UUID{}
 			for _, chat := range chats {
-				_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hi", nil, "test/model")
+				_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hi", nil, &Model{ID: "test/model"})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -2090,7 +2177,7 @@ func TestStoppedGenerationWhileQueued(t *testing.T) {
 	}
 	dbPath := filepath.Join(t.TempDir(), "chats.db")
 	svc, err := NewService(t.Context(),
-		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: "test/model", MaxConcurrency: 1}}, dbPath, personaDir)
+		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}, MaxConcurrency: 1}}, dbPath, personaDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2100,7 +2187,7 @@ func TestStoppedGenerationWhileQueued(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, runningResponse, err := svc.Respond(running.ID, running.Root().ID, "hi", nil, "test/model")
+	_, runningResponse, err := svc.Respond(running.ID, running.Root().ID, "hi", nil, &Model{ID: "test/model"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2112,7 +2199,7 @@ func TestStoppedGenerationWhileQueued(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, queuedResponse, err := svc.Respond(queued.ID, queued.Root().ID, "hi", nil, "test/model")
+	_, queuedResponse, err := svc.Respond(queued.ID, queued.Root().ID, "hi", nil, &Model{ID: "test/model"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2179,7 +2266,7 @@ func TestExportImportRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	images := []string{"data:image/png;base64,aa=="}
-	user, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hi", images, "test/model")
+	user, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hi", images, &Model{ID: "test/model"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2216,7 +2303,7 @@ func TestExportImportRoundTrip(t *testing.T) {
 
 	// Importing the export into a fresh service reproduces the chat.
 	freshDB := filepath.Join(t.TempDir(), "chats.db")
-	fresh, err := NewService(t.Context(), &config.Config{Provider: config.Provider{URL: "http://localhost:1", DefaultModel: "test/model"}}, freshDB, personaDir)
+	fresh, err := NewService(t.Context(), &config.Config{Provider: config.Provider{URL: "http://localhost:1", DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, freshDB, personaDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2249,7 +2336,7 @@ func TestExportImportRoundTrip(t *testing.T) {
 	if _, err := fresh.ImportChat(data); !errors.Is(err, ErrChatExists) {
 		t.Errorf("importing the same chat twice: %v", err)
 	}
-	reloaded, err := NewService(t.Context(), &config.Config{Provider: config.Provider{URL: "http://localhost:1", DefaultModel: "test/model"}}, freshDB, personaDir)
+	reloaded, err := NewService(t.Context(), &config.Config{Provider: config.Provider{URL: "http://localhost:1", DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, freshDB, personaDir)
 	if err != nil {
 		t.Fatal(err)
 	}

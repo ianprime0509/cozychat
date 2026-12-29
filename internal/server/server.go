@@ -54,6 +54,7 @@ func New(chats *chat.Service, personasDir string, uiFS fs.FS) *Server {
 	s.mux.HandleFunc("POST /api/chats/{chat}/title/generate", s.handleGenerateTitle)
 	s.mux.HandleFunc("POST /api/chats/{chat}/illustrate", s.handleIllustrate)
 	s.mux.HandleFunc("POST /api/chats/{chat}/model", s.handleSetModel)
+	s.mux.HandleFunc("POST /api/chats/{chat}/preserve-reasoning", s.handleSetPreserveReasoning)
 	s.mux.HandleFunc("POST /api/chats/{chat}/image-model", s.handleSetImageModel)
 	s.mux.HandleFunc("POST /api/chats/{chat}/messages/{message}/responses", s.handleRespond)
 	s.mux.HandleFunc("GET /api/chats/{chat}/messages/{message}", s.handleMessageStream)
@@ -391,7 +392,7 @@ func (s *Server) handleSetModel(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var body struct {
-		Model string `json:"model"`
+		Model *chat.Model `json:"model"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, r, fmt.Errorf("decode request body: %w", err))
@@ -399,6 +400,30 @@ func (s *Server) handleSetModel(w http.ResponseWriter, r *http.Request) {
 	}
 
 	c, err := s.chats.SetModel(chatID, body.Model)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, c)
+}
+
+// handleSetPreserveReasoning records whether a chat preserves reasoning.
+func (s *Server) handleSetPreserveReasoning(w http.ResponseWriter, r *http.Request) {
+	chatID, err := uuid.Parse(r.PathValue("chat"))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+
+	var body struct {
+		PreserveReasoning bool `json:"preserveReasoning"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, r, fmt.Errorf("decode request body: %w", err))
+		return
+	}
+
+	c, err := s.chats.SetPreserveReasoning(chatID, body.PreserveReasoning)
 	if err != nil {
 		writeError(w, r, err)
 		return
@@ -448,9 +473,9 @@ func (s *Server) handleRespond(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var body struct {
-		Content string   `json:"content"`
-		Images  []string `json:"images"`
-		Model   string   `json:"model"`
+		Content string      `json:"content"`
+		Images  []string    `json:"images"`
+		Model   *chat.Model `json:"model"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, r, fmt.Errorf("decode request body: %w", err))
@@ -473,10 +498,10 @@ func (s *Server) handleAppendNode(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var body struct {
-		Parent  string    `json:"parent"`
-		Type    chat.Type `json:"type"`
-		Content string    `json:"content"`
-		Model   string    `json:"model"`
+		Parent  string      `json:"parent"`
+		Type    chat.Type   `json:"type"`
+		Content string      `json:"content"`
+		Model   *chat.Model `json:"model"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, r, fmt.Errorf("decode request body: %w", err))
@@ -575,7 +600,7 @@ func (s *Server) handleRegenerate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var body struct {
-		Model string `json:"model"`
+		Model *chat.Model `json:"model"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, r, fmt.Errorf("decode request body: %w", err))

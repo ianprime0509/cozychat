@@ -69,8 +69,55 @@ func OpenStore(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := migrate(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 
 	return &Store{db: db, persisted: map[uuid.UUID]persistedChat{}}, nil
+}
+
+// schemaVersion is the database schema version this build expects. The
+// schema constant above creates the version 0 schema; migrations bring
+// older databases up to schemaVersion.
+const schemaVersion = 1
+
+// migrations[i] upgrades the database from schema version i to i+1.
+var migrations = [][]string{
+	{
+		`ALTER TABLE chats ADD COLUMN model_preserve_reasoning INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE nodes ADD COLUMN model_preserve_reasoning INTEGER NOT NULL DEFAULT 0`,
+	},
+}
+
+func migrate(db *sql.DB) error {
+	var version int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		return err
+	}
+	if version > schemaVersion {
+		return fmt.Errorf("database schema version %d is newer than supported version %d", version, schemaVersion)
+	}
+	for ; version < schemaVersion; version++ {
+		tx, err := db.BeginTx(context.Background(), nil)
+		if err != nil {
+			return err
+		}
+		for _, stmt := range migrations[version] {
+			if _, err := tx.Exec(stmt); err != nil {
+				tx.Rollback()
+				return err
+			}
+		}
+		if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, version+1)); err != nil {
+			tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 const schema = `
@@ -118,14 +165,15 @@ CREATE TABLE IF NOT EXISTS selections (
 func (s *Store) LoadChats() (map[string]*Chat, error) {
 	chats := map[string]*Chat{}
 
-	rows, err := s.db.Query(`SELECT id, title, model, image_model, updated FROM chats`)
+	rows, err := s.db.Query(`SELECT id, title, model, model_preserve_reasoning, image_model, updated FROM chats`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id, title, model, imageModel, updated string
-		if err := rows.Scan(&id, &title, &model, &imageModel, &updated); err != nil {
+		var modelPreserve int
+		if err := rows.Scan(&id, &title, &model, &modelPreserve, &imageModel, &updated); err != nil {
 			return nil, err
 		}
 		chatID, err := uuid.Parse(id)
@@ -140,7 +188,7 @@ func (s *Store) LoadChats() (map[string]*Chat, error) {
 			ID: chatID,
 			Metadata: Metadata{
 				Title:            title,
-				Model:            model,
+				Model:            storedModel(model, modelPreserve),
 				ImageModel:       imageModel,
 				SelectedChildren: map[uuid.UUID]uuid.UUID{},
 				Updated:          updatedAt,
@@ -151,7 +199,7 @@ func (s *Store) LoadChats() (map[string]*Chat, error) {
 		return nil, err
 	}
 
-	nodeRows, err := s.db.Query(`SELECT id, chat_id, type, content, thinking, parent, model, images, tool_calls, tool_call_id, tool_name FROM nodes ORDER BY chat_id, seq`)
+	nodeRows, err := s.db.Query(`SELECT id, chat_id, type, content, thinking, parent, model, model_preserve_reasoning, images, tool_calls, tool_call_id, tool_name FROM nodes ORDER BY chat_id, seq`)
 	if err != nil {
 		return nil, err
 	}
@@ -159,9 +207,10 @@ func (s *Store) LoadChats() (map[string]*Chat, error) {
 	for nodeRows.Next() {
 		var (
 			id, chatID, nodeType, content, thinking, model  string
+			modelPreserve                                   int
 			parent, toolCallID, toolName, images, toolCalls sql.NullString
 		)
-		if err := nodeRows.Scan(&id, &chatID, &nodeType, &content, &thinking, &parent, &model, &images, &toolCalls, &toolCallID, &toolName); err != nil {
+		if err := nodeRows.Scan(&id, &chatID, &nodeType, &content, &thinking, &parent, &model, &modelPreserve, &images, &toolCalls, &toolCallID, &toolName); err != nil {
 			return nil, err
 		}
 		chat, ok := chats[chatID]
@@ -173,7 +222,7 @@ func (s *Store) LoadChats() (map[string]*Chat, error) {
 			Type:       Type(nodeType),
 			Content:    content,
 			Thinking:   thinking,
-			Model:      model,
+			Model:      storedModel(model, modelPreserve),
 			ToolCallID: toolCallID.String,
 			ToolName:   toolName.String,
 		}
@@ -269,9 +318,9 @@ func (s *Store) SaveChat(chat *Chat) error {
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.Exec(`INSERT INTO chats (id, title, model, image_model, updated) VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET title = excluded.title, model = excluded.model, image_model = excluded.image_model, updated = excluded.updated`,
-		chat.ID.String(), chat.Metadata.Title, chat.Metadata.Model, chat.Metadata.ImageModel, chat.Metadata.Updated.Format(time.RFC3339Nano)); err != nil {
+	if _, err := tx.Exec(`INSERT INTO chats (id, title, model, model_preserve_reasoning, image_model, updated) VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET title = excluded.title, model = excluded.model, model_preserve_reasoning = excluded.model_preserve_reasoning, image_model = excluded.image_model, updated = excluded.updated`,
+		chat.ID.String(), chat.Metadata.Title, modelID(chat.Metadata.Model), boolToInt(modelPreserve(chat.Metadata.Model)), chat.Metadata.ImageModel, chat.Metadata.Updated.Format(time.RFC3339Nano)); err != nil {
 		return err
 	}
 
@@ -328,9 +377,9 @@ func (s *Store) syncNodes(tx *sql.Tx, chat *Chat) (map[uuid.UUID]struct{}, error
 		if node.Parent != nil {
 			parent = node.Parent.String()
 		}
-		if _, err := tx.Exec(`INSERT INTO nodes (id, chat_id, type, content, thinking, parent, model, images, tool_calls, tool_call_id, tool_name, seq)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			node.ID.String(), chat.ID.String(), string(node.Type), node.Content, node.Thinking, parent, node.Model,
+		if _, err := tx.Exec(`INSERT INTO nodes (id, chat_id, type, content, thinking, parent, model, model_preserve_reasoning, images, tool_calls, tool_call_id, tool_name, seq)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			node.ID.String(), chat.ID.String(), string(node.Type), node.Content, node.Thinking, parent, modelID(node.Model), boolToInt(modelPreserve(node.Model)),
 			string(images), string(toolCalls), node.ToolCallID, node.ToolName, nextSeq); err != nil {
 			return nil, err
 		}
@@ -428,8 +477,8 @@ func (s *Store) InsertChat(chat *Chat) error {
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.Exec(`INSERT INTO chats (id, title, model, image_model, updated) VALUES (?, ?, ?, ?, ?)`,
-		chat.ID.String(), chat.Metadata.Title, chat.Metadata.Model, chat.Metadata.ImageModel, chat.Metadata.Updated.Format(time.RFC3339Nano)); err != nil {
+	if _, err := tx.Exec(`INSERT INTO chats (id, title, model, model_preserve_reasoning, image_model, updated) VALUES (?, ?, ?, ?, ?, ?)`,
+		chat.ID.String(), chat.Metadata.Title, modelID(chat.Metadata.Model), boolToInt(modelPreserve(chat.Metadata.Model)), chat.Metadata.ImageModel, chat.Metadata.Updated.Format(time.RFC3339Nano)); err != nil {
 		return err
 	}
 
@@ -447,9 +496,9 @@ func (s *Store) InsertChat(chat *Chat) error {
 		if node.Parent != nil {
 			parent = node.Parent.String()
 		}
-		if _, err := tx.Exec(`INSERT INTO nodes (id, chat_id, type, content, thinking, parent, model, images, tool_calls, tool_call_id, tool_name, seq)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			node.ID.String(), chat.ID.String(), string(node.Type), node.Content, node.Thinking, parent, node.Model,
+		if _, err := tx.Exec(`INSERT INTO nodes (id, chat_id, type, content, thinking, parent, model, model_preserve_reasoning, images, tool_calls, tool_call_id, tool_name, seq)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			node.ID.String(), chat.ID.String(), string(node.Type), node.Content, node.Thinking, parent, modelID(node.Model), boolToInt(modelPreserve(node.Model)),
 			string(images), string(toolCalls), node.ToolCallID, node.ToolName, seq); err != nil {
 			return err
 		}
@@ -513,4 +562,13 @@ func annotationIDSet(annotations []*Annotation) map[uuid.UUID]struct{} {
 
 func mustParse(s string) uuid.UUID {
 	return uuid.MustParse(s)
+}
+
+// storedModel converts a stored model ID and preserve-reasoning flag to a
+// Model, returning nil when there is no model and no flag to record.
+func storedModel(id string, preserve int) *Model {
+	if id == "" && preserve == 0 {
+		return nil
+	}
+	return &Model{ID: id, PreserveReasoning: preserve != 0}
 }
