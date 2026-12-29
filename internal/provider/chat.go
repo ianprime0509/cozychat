@@ -36,7 +36,10 @@ const (
 // Part is one piece of a message's content. Which fields apply depends on
 // Kind: Text for PartText, ImageURL for PartImage, ToolCallID, ToolName
 // and ToolInput for PartToolCall, and ToolCallID and ToolOutput for
-// PartToolResult.
+// PartToolResult. A tool message may carry PartImage parts alongside its
+// PartToolResult, sending the image to the model as part of the tool
+// result; llama.cpp accepts a content array for tool messages, where the
+// standard chat completions API allows only a string.
 type Part struct {
 	Kind       PartKind
 	Text       string
@@ -207,13 +210,31 @@ func marshalMessages(messages []Message) []wireMessage {
 func marshalMessage(message Message) wireMessage {
 	wire := wireMessage{Role: message.Role}
 	if message.Role == RoleTool {
+		var output, toolCallID string
+		var images []string
 		for _, part := range message.Content {
-			if part.Kind == PartToolResult {
-				wire.Content = part.ToolOutput
-				wire.ToolCallID = part.ToolCallID
-				return wire
+			switch part.Kind {
+			case PartToolResult:
+				if toolCallID == "" {
+					output, toolCallID = part.ToolOutput, part.ToolCallID
+				}
+			case PartImage:
+				images = append(images, part.ImageURL)
 			}
 		}
+		wire.ToolCallID = toolCallID
+		if len(images) == 0 {
+			wire.Content = output
+			return wire
+		}
+		parts := make([]contentPart, 0, len(images)+1)
+		if output != "" {
+			parts = append(parts, contentPart{Type: "text", Text: output})
+		}
+		for _, image := range images {
+			parts = append(parts, contentPart{Type: "image_url", ImageURL: &imageURL{URL: image}})
+		}
+		wire.Content = parts
 		return wire
 	}
 	if message.Role == RoleUser && hasImage(message) {

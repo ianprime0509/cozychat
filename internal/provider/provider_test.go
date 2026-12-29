@@ -228,6 +228,76 @@ func TestGenerateImageError(t *testing.T) {
 	}
 }
 
+func TestModelSupportsImages(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"data":[
+			{"id":"vision-model","capabilities":{"vision":true}},
+			{"id":"plain-model"}
+		]}`)
+	}))
+	defer srv.Close()
+
+	p := newTestProvider(srv.URL, 1)
+	for _, tc := range []struct {
+		model string
+		want  bool
+	}{
+		{model: "vision-model", want: true},
+		{model: "plain-model", want: false},
+		{model: "unknown-model", want: false},
+	} {
+		got, err := p.ModelSupportsImages(context.Background(), tc.model)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != tc.want {
+			t.Errorf("ModelSupportsImages(%q): got %v, want %v", tc.model, got, tc.want)
+		}
+	}
+}
+
+func TestStreamToolResultWithImage(t *testing.T) {
+	var got struct {
+		Messages []struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Errorf("decode request: %v", err)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	err := newTestProvider(srv.URL, 1).Stream(t.Context(), "test/model", []Message{
+		{Role: RoleTool, Content: []Part{
+			{Kind: PartToolResult, ToolCallID: "call_1", ToolOutput: "done"},
+			{Kind: PartImage, ImageURL: "data:image/png;base64,aa=="},
+		}},
+	}, nil, "", func(Chunk) bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parts []struct {
+		Type     string `json:"type"`
+		Text     string `json:"text"`
+		ImageURL *struct {
+			URL string `json:"url"`
+		} `json:"image_url"`
+	}
+	if len(got.Messages) != 1 || json.Unmarshal(got.Messages[0].Content, &parts) != nil {
+		t.Fatalf("tool message: %+v", got.Messages)
+	}
+	if len(parts) != 2 || parts[0].Type != "text" || parts[0].Text != "done" ||
+		parts[1].Type != "image_url" || parts[1].ImageURL == nil || parts[1].ImageURL.URL != "data:image/png;base64,aa==" {
+		t.Errorf("tool result parts: %+v", parts)
+	}
+}
+
 func TestListModels(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"data":[

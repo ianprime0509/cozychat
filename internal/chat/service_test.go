@@ -378,9 +378,9 @@ func TestListModelsReportsImageSupport(t *testing.T) {
 // content may be a string or a content array and whose tool calls carry raw
 // arguments.
 type wireMessage struct {
-	Role       string `json:"role"`
-	Content    string `json:"content"`
-	ToolCallID string `json:"tool_call_id"`
+	Role       string          `json:"role"`
+	Content    json.RawMessage `json:"content"`
+	ToolCallID string          `json:"tool_call_id"`
 	ToolCalls  []struct {
 		ID       string `json:"id"`
 		Type     string `json:"type"`
@@ -449,6 +449,8 @@ func newToolService(t *testing.T, dbPath, personaDir, reply string, requests *[]
 			*images = append(*images, request)
 			mu.Unlock()
 			fmt.Fprint(w, `{"images":["aW1hZ2U="]}`)
+		case "/v1/models":
+			fmt.Fprint(w, `{"data":[{"id":"test/model","capabilities":{"vision":true}}]}`)
 		default:
 			t.Errorf("unexpected request path %q", r.URL.Path)
 		}
@@ -587,8 +589,22 @@ func TestCreateImageToolLoop(t *testing.T) {
 	if toolResultMessage == nil {
 		t.Fatal("the second request carried no tool result")
 	}
-	if toolResultMessage.ToolCallID != "call_1" || toolResultMessage.Content != "The image was generated successfully." {
+	// The test model supports vision, so the tool result carries the image
+	// alongside the text.
+	if toolResultMessage.ToolCallID != "call_1" {
 		t.Errorf("tool result sent to the LLM: %+v", toolResultMessage)
+	}
+	var parts []struct {
+		Type     string `json:"type"`
+		Text     string `json:"text"`
+		ImageURL *struct {
+			URL string `json:"url"`
+		} `json:"image_url"`
+	}
+	if err := json.Unmarshal(toolResultMessage.Content, &parts); err != nil || len(parts) != 2 ||
+		parts[0].Type != "text" || parts[0].Text != "The image was generated successfully." ||
+		parts[1].Type != "image_url" || parts[1].ImageURL == nil || parts[1].ImageURL.URL != "data:image/png;base64,aW1hZ2U=" {
+		t.Errorf("tool result sent to the LLM: %s", toolResultMessage.Content)
 	}
 
 	awaitTitle(t, svc, chat.ID)
@@ -820,10 +836,11 @@ func TestIllustrate(t *testing.T) {
 		if request.requiresCreateImage() {
 			toolChoices++
 			last := request.Messages[len(request.Messages)-1]
-			if last.Role != "user" || !strings.HasPrefix(last.Content, "SYSTEM: Illustrate") {
+			var content string
+			if last.Role != "user" || json.Unmarshal(last.Content, &content) != nil || !strings.HasPrefix(content, "SYSTEM: Illustrate") {
 				t.Errorf("last message of an illustration completion: %+v", last)
 			}
-			if strings.Contains(last.Content, "focusing on the room, in watercolour") {
+			if strings.Contains(content, "focusing on the room, in watercolour") {
 				withGuidance++
 			}
 		}
@@ -1144,7 +1161,7 @@ func TestToolStepsAreLimited(t *testing.T) {
 			}
 			// The title request is answered plainly: the generation it
 			// belongs to has no tool calls left to make.
-			title := strings.Contains(request.Messages[len(request.Messages)-1].Content, "brief title")
+			title := strings.Contains(string(request.Messages[len(request.Messages)-1].Content), "brief title")
 
 			mu.Lock()
 			id := fmt.Sprintf("call_%d", completions)
@@ -1163,6 +1180,8 @@ func TestToolStepsAreLimited(t *testing.T) {
 			generations++
 			mu.Unlock()
 			fmt.Fprint(w, `{"images":["aW1hZ2U="]}`)
+		case "/v1/models":
+			fmt.Fprint(w, `{"data":[{"id":"test/model","capabilities":{"vision":true}}]}`)
 		default:
 			t.Errorf("unexpected request path %q", r.URL.Path)
 		}
@@ -1612,7 +1631,7 @@ func TestTitleGenerationWithToolCall(t *testing.T) {
 				t.Errorf("decode LLM request: %v", err)
 				return
 			}
-			last := request.Messages[len(request.Messages)-1].Content
+			last := string(request.Messages[len(request.Messages)-1].Content)
 
 			w.Header().Set("Content-Type", "text/event-stream")
 			flusher := w.(http.Flusher)
@@ -1636,6 +1655,8 @@ func TestTitleGenerationWithToolCall(t *testing.T) {
 			flusher.Flush()
 		case "/sdapi/v1/txt2img":
 			fmt.Fprint(w, `{"images":["aW1hZ2U="]}`)
+		case "/v1/models":
+			fmt.Fprint(w, `{"data":[{"id":"test/model","capabilities":{"vision":true}}]}`)
 		default:
 			t.Errorf("unexpected request path %q", r.URL.Path)
 		}

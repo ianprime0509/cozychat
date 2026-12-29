@@ -778,7 +778,17 @@ func (s *Service) streamCompletion(chat *Chat, node *Node, gen *generation, ctx 
 	var content, thinking string
 	var toolCalls []ToolCall
 	var received, stopped bool
-	err := s.provider.Stream(ctx, model, s.buildMessages(chat, node), []provider.Tool{createImageTool}, toolChoice, func(chunk provider.Chunk) bool {
+	supportsImages := false
+	if s.hasToolImage(chat, node) {
+		// The next request carries a tool result with an image: send it
+		// only when the model can see images.
+		var err error
+		supportsImages, err = s.provider.ModelSupportsImages(ctx, model)
+		if err != nil {
+			log.Printf("cozychat: checking whether model %q supports images: %v", model, err)
+		}
+	}
+	err := s.provider.Stream(ctx, model, s.buildMessages(chat, node, supportsImages), []provider.Tool{createImageTool}, toolChoice, func(chunk provider.Chunk) bool {
 		received = true
 		switch chunk.Type {
 		case provider.ChunkText:
@@ -1119,13 +1129,27 @@ func (s *Service) imageModel(chat *Chat) string {
 	return s.cfg.Provider.DefaultImageModel
 }
 
+// hasToolImage reports whether any tool node in pending's ancestry carries
+// an image, which a completion into pending would send back to the model.
+func (s *Service) hasToolImage(chat *Chat, pending *Node) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, node := range ancestry(chat, pending) {
+		if node.Type == TypeTool && len(node.Images) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // buildMessages assembles the LLM conversation: the system prompt, followed by
 // the messages from the root down to the pending node, following parent links
 // so that a generation keeps its context even when the user switches branches
 // while it runs. The pending node itself contributes nothing. Assistant nodes
 // are sent with the tool calls they requested as tool call parts, and tool
-// nodes as the tool results for them.
-func (s *Service) buildMessages(chat *Chat, pending *Node) []provider.Message {
+// nodes as the tool results for them. A tool node's image is included in its
+// result only when supportsImages reports that the model can see images.
+func (s *Service) buildMessages(chat *Chat, pending *Node, supportsImages bool) []provider.Message {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -1142,14 +1166,20 @@ func (s *Service) buildMessages(chat *Chat, pending *Node) []provider.Message {
 			break
 		}
 		if node.Type == TypeTool {
+			parts := []provider.Part{{
+				Kind:       provider.PartToolResult,
+				ToolCallID: node.ToolCallID,
+				ToolName:   node.ToolName,
+				ToolOutput: node.Content,
+			}}
+			if supportsImages {
+				for _, image := range node.Images {
+					parts = append(parts, provider.Part{Kind: provider.PartImage, ImageURL: image})
+				}
+			}
 			messages = append(messages, provider.Message{
-				Role: provider.RoleTool,
-				Content: []provider.Part{{
-					Kind:       provider.PartToolResult,
-					ToolCallID: node.ToolCallID,
-					ToolName:   node.ToolName,
-					ToolOutput: node.Content,
-				}},
+				Role:    provider.RoleTool,
+				Content: parts,
 			})
 			continue
 		}

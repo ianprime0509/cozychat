@@ -16,6 +16,21 @@ type ModelInfo struct {
 	SupportsImageOutput bool `json:"supportsImageOutput"`
 }
 
+// ModelSupportsImages reports whether model accepts image input. A model
+// that is not listed by the provider does not support images.
+func (p *Provider) ModelSupportsImages(ctx context.Context, model string) (bool, error) {
+	models, err := p.ListModels(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, info := range models {
+		if info.ID == model {
+			return info.SupportsImages, nil
+		}
+	}
+	return false, nil
+}
+
 // ListModels returns the models available from the provider.
 func (p *Provider) ListModels(ctx context.Context) ([]ModelInfo, error) {
 	if err := p.acquire(ctx); err != nil {
