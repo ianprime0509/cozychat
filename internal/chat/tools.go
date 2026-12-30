@@ -12,7 +12,7 @@ import (
 // createImageTool is the tool the LLM calls to generate an image for a chat.
 var createImageTool = provider.Tool{
 	Name:        "create-image",
-	Description: "Generate an image from a text prompt.",
+	Description: "Generate an image from a text prompt. The tool receives only the prompt you provide in this call: it has no knowledge of the conversation or of earlier images, so the prompt must be self-contained and include every name and detail needed to generate the image.",
 	InputSchema: json.RawMessage(`{
 		"type": "object",
 		"properties": {
