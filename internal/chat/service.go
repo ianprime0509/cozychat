@@ -1290,9 +1290,9 @@ const titleInstruction = `SYSTEM: Give this conversation a brief title. Reply wi
 // to illustrate and in what style.
 func illustrationInstruction(guidance string) string {
 	if guidance = strings.TrimSpace(guidance); guidance != "" {
-		return `SYSTEM: Illustrate this conversation with an image, focusing on ` + guidance + `.`
+		return `SYSTEM: Illustrate this conversation with an image, focusing on ` + guidance + `. Focus on the most recent message first, rather than earlier messages.`
 	}
-	return `SYSTEM: Illustrate this conversation with an image.`
+	return `SYSTEM: Illustrate this conversation with an image, focusing on the most recent message first, rather than earlier messages.`
 }
 
 // providerRole returns the role a node type is sent to the LLM as. System
