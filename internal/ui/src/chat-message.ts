@@ -24,7 +24,8 @@ import "@gyeonghokim/lucide-lit/icons/arrow-right";
 /**
  * A single message in the conversation view: rendered Markdown (plain text
  * while editing), attached images, annotations such as the illustration of a
- * message, the model's thinking and tool calls in collapsible disclosures, the
+ * message, the model's thinking, tool calls, and tool output in collapsible
+ * disclosures, the
  * action bar (edit, delete, regenerate, sibling navigation), and a streaming
  * indicator for pending responses.
  */
@@ -99,11 +100,13 @@ export class CozyChatMessage extends LitElement {
         color: var(--accent);
       }
 
-      .message-content details.thinking:not(:last-child) {
+      .message-content details.thinking:not(:last-child),
+      .message-content details.tool-output:not(:last-child) {
         margin-block-end: 0.8rem;
       }
 
-      .message-content details.thinking > summary {
+      .message-content details.thinking > summary,
+      .message-content details.tool-output > summary {
         cursor: pointer;
         font-size: 0.8rem;
         font-weight: 600;
@@ -112,12 +115,14 @@ export class CozyChatMessage extends LitElement {
         color: var(--muted);
       }
 
-      .message-content details.thinking > summary:focus-visible {
+      .message-content details.thinking > summary:focus-visible,
+      .message-content details.tool-output > summary:focus-visible {
         outline: 2px solid var(--accent);
         outline-offset: 2px;
       }
 
-      .message-content details.thinking[open] > summary {
+      .message-content details.thinking[open] > summary,
+      .message-content details.tool-output[open] > summary {
         margin-block-end: 0.4rem;
       }
 
@@ -133,6 +138,14 @@ export class CozyChatMessage extends LitElement {
       }
 
       .message-content details.thinking > .thinking-content > :last-child {
+        margin-block-end: 0;
+      }
+
+      .message-content details.tool-output > .tool-output-content > :first-child {
+        margin-block-start: 0;
+      }
+
+      .message-content details.tool-output > .tool-output-content > :last-child {
         margin-block-end: 0;
       }
 
@@ -499,7 +512,18 @@ export class CozyChatMessage extends LitElement {
                         `
                       : ""
                   }
-                  ${unsafeHTML(renderMarkdown(this.node.content))}
+                  ${
+                    this.node.type === "tool" && this.node.content
+                      ? html`
+                          <details class="tool-output">
+                            <summary>Output</summary>
+                            <div class="tool-output-content">
+                              ${unsafeHTML(renderMarkdown(this.node.content))}
+                            </div>
+                          </details>
+                        `
+                      : unsafeHTML(renderMarkdown(this.node.content))
+                  }
                   ${this.node.toolCalls?.map(
                     (call) => html`
                       <details class="thinking">

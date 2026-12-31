@@ -47,7 +47,7 @@ func newRecordingService(t *testing.T, dbPath, personaDir, reply string, receive
 	if err := os.WriteFile(filepath.Join(personaDir, "test.md"), []byte("You are a test persona."), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	svc, err := NewService(t.Context(), &config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, dbPath, personaDir)
+	svc, err := NewService(t.Context(), &config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, dbPath, personaDir, personaDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func newTestService(t *testing.T, dbPath, personaDir string, chunkDelay time.Dur
 	if err := os.WriteFile(filepath.Join(personaDir, "test.md"), []byte("You are a test persona."), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	svc, err := NewService(t.Context(), &config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, dbPath, personaDir)
+	svc, err := NewService(t.Context(), &config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, dbPath, personaDir, personaDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +265,7 @@ func TestUserMessageImagesPersistedAndSent(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(personaDir, "test.md"), []byte("You are a test persona."), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	svc, err := NewService(t.Context(), &config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, dbPath, personaDir)
+	svc, err := NewService(t.Context(), &config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, dbPath, personaDir, personaDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -353,7 +353,7 @@ func TestListModelsReportsImageSupport(t *testing.T) {
 	}))
 	t.Cleanup(llm.Close)
 
-	svc, err := NewService(t.Context(), &config.Config{Provider: config.Provider{URL: llm.URL}}, filepath.Join(t.TempDir(), "chats.db"), t.TempDir())
+	svc, err := NewService(t.Context(), &config.Config{Provider: config.Provider{URL: llm.URL}}, filepath.Join(t.TempDir(), "chats.db"), t.TempDir(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -462,7 +462,7 @@ func newToolService(t *testing.T, dbPath, personaDir, reply string, requests *[]
 	}
 	svc, err := NewService(t.Context(), &config.Config{Provider: config.Provider{
 		URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}, DefaultImageModel: "test/image",
-	}}, dbPath, personaDir)
+	}}, dbPath, personaDir, personaDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -626,6 +626,131 @@ func TestCreateImageToolLoop(t *testing.T) {
 	}
 }
 
+// TestReadSkillToolLoop covers a generation that carries out the read-skill
+// tool: the system prompt lists the available skills, the tool node holds
+// the skill file's contents, and the next completion sees them as the tool
+// result. Invalid skills are not listed.
+func TestReadSkillToolLoop(t *testing.T) {
+	var mu sync.Mutex
+	var requests [][]wireMessage
+	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			t.Errorf("unexpected request path %q", r.URL.Path)
+			return
+		}
+		var request struct {
+			Messages []wireMessage `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("decode LLM request: %v", err)
+			return
+		}
+		sawToolResult := false
+		for _, message := range request.Messages {
+			if message.Role == "tool" {
+				sawToolResult = true
+			}
+		}
+		mu.Lock()
+		requests = append(requests, request.Messages)
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher := w.(http.Flusher)
+		if !sawToolResult {
+			fmt.Fprint(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"read-skill","arguments":"{\"name\":\"greet\"}"}}]}}]}`+"\n\n")
+			flusher.Flush()
+			fmt.Fprint(w, `data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`+"\n\n")
+			flusher.Flush()
+			return
+		}
+		fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"Hi there."}}]}`+"\n\n")
+		flusher.Flush()
+	}))
+	t.Cleanup(llm.Close)
+
+	dbPath, personaDir, skillsDir := filepath.Join(t.TempDir(), "chats.db"), t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(personaDir, "test.md"), []byte("You are a test persona."), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	skillDir := filepath.Join(skillsDir, "greet")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	skillContent := "---\nname: greet\ndescription: Greeting people.\n---\n\nSay hello warmly.\n"
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(skillContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(skillsDir, "invalid"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	svc, err := NewService(t.Context(), &config.Config{Provider: config.Provider{
+		URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}, DefaultImageModel: "test/image",
+	}}, dbPath, personaDir, skillsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(svc.Shutdown)
+
+	chat, err := svc.CreateChat("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, responseID, err := svc.Respond(chat.ID, chat.Root().ID, "hi", nil, &Model{ID: "test/model"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var final *Node
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		got := svc.GetChat(chat.ID)
+		for _, node := range got.Nodes {
+			if node.Type == TypeAssistant && !node.Pending && node.ID != responseID && node.Content == "Hi there." {
+				final = node
+			}
+		}
+		if final != nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if final == nil {
+		t.Fatal("the generation did not complete")
+	}
+
+	got := svc.GetChat(chat.ID)
+	requested := got.Node(responseID)
+	if requested == nil || len(requested.ToolCalls) != 1 || requested.ToolCalls[0].Name != "read-skill" {
+		t.Fatalf("recorded tool call: %+v", requested)
+	}
+	tool := got.Children(requested.ID)[0]
+	if tool == nil || tool.Type != TypeTool || tool.Pending || tool.Content != skillContent {
+		t.Errorf("tool node: %+v", tool)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(requests) < 2 {
+		t.Fatalf("LLM requests: got %d, want at least 2", len(requests))
+	}
+	if !strings.Contains(string(requests[0][0].Content), "- greet - Greeting people.") {
+		t.Errorf("first request system prompt: %s", requests[0][0].Content)
+	}
+	if strings.Contains(string(requests[0][0].Content), "invalid") {
+		t.Errorf("first request system prompt lists an invalid skill: %s", requests[0][0].Content)
+	}
+	var toolResult *wireMessage
+	for i := range requests[1] {
+		if requests[1][i].Role == "tool" {
+			toolResult = &requests[1][i]
+		}
+	}
+	if toolResult == nil || !strings.Contains(string(toolResult.Content), "Say hello warmly.") {
+		t.Errorf("tool result sent to the LLM: %+v", toolResult)
+	}
+}
+
 // illustrationRequest is an LLM request the illustration tests assert on.
 // ToolChoice is the raw tool_choice of the request: a named tool is sent as a
 // JSON object naming it.
@@ -700,7 +825,7 @@ func newIllustrationService(t *testing.T, dbPath, personaDir, reply string, imag
 	}
 	svc, err := NewService(t.Context(), &config.Config{Provider: config.Provider{
 		URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}, DefaultImageModel: "test/image",
-	}}, dbPath, personaDir)
+	}}, dbPath, personaDir, personaDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1135,7 +1260,7 @@ func TestStoppedToolGeneration(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(personaDir, "test.md"), []byte("You are a test persona."), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	svc, err := NewService(t.Context(), &config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}, DefaultImageModel: "test/image"}}, dbPath, personaDir)
+	svc, err := NewService(t.Context(), &config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}, DefaultImageModel: "test/image"}}, dbPath, personaDir, personaDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1249,7 +1374,7 @@ func TestToolStepsAreLimited(t *testing.T) {
 	}
 	svc, err := NewService(t.Context(), &config.Config{Provider: config.Provider{
 		URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}, DefaultImageModel: "test/image",
-	}}, dbPath, personaDir)
+	}}, dbPath, personaDir, personaDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1373,7 +1498,7 @@ func TestStreamedResponseIsReported(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc, err := NewService(context.Background(),
-		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, filepath.Join(t.TempDir(), "chats.db"), personas)
+		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, filepath.Join(t.TempDir(), "chats.db"), personas, personas)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1440,7 +1565,7 @@ func TestStreamedThinkingIsStoredSeparately(t *testing.T) {
 	}
 	dbPath := filepath.Join(t.TempDir(), "chats.db")
 	svc, err := NewService(context.Background(),
-		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, dbPath, personas)
+		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, dbPath, personas, personas)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1551,7 +1676,7 @@ func TestModelSelectionAndRecording(t *testing.T) {
 	}
 	dbPath := filepath.Join(t.TempDir(), "chats.db")
 	svc, err := NewService(t.Context(),
-		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/default", PreserveReasoning: true}}}, dbPath, personas)
+		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/default", PreserveReasoning: true}}}, dbPath, personas, personas)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1658,7 +1783,7 @@ func TestPreserveReasoning(t *testing.T) {
 			}
 			svc, err := NewService(t.Context(), &config.Config{Provider: config.Provider{
 				URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: preserve},
-			}}, filepath.Join(t.TempDir(), "chats.db"), personas)
+			}}, filepath.Join(t.TempDir(), "chats.db"), personas, personas)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1727,7 +1852,7 @@ func TestTitleGeneratedAfterFirstResponse(t *testing.T) {
 		t.Errorf("title: got %q, want %q", got, "A Quiet Room")
 	}
 
-	prompt := llmMessage{Role: "system", Content: systemPrompt("You are a test persona.")}
+	prompt := llmMessage{Role: "system", Content: systemPrompt("You are a test persona.", nil)}
 	want := []llmRequest{
 		{Messages: []llmMessage{
 			prompt,
@@ -1811,7 +1936,7 @@ func TestTitleGenerationWithToolCall(t *testing.T) {
 	}
 	svc, err := NewService(t.Context(), &config.Config{Provider: config.Provider{
 		URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}, DefaultImageModel: "test/image",
-	}}, dbPath, personaDir)
+	}}, dbPath, personaDir, personaDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1944,7 +2069,7 @@ func TestFailedGenerationDropsEmptyResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc, err := NewService(context.Background(),
-		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, dbPath, personaDir)
+		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, dbPath, personaDir, personaDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2013,7 +2138,7 @@ func TestMidStreamErrorKeepsPartialContent(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc, err := NewService(context.Background(),
-		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, dbPath, personaDir)
+		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, dbPath, personaDir, personaDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2166,7 +2291,7 @@ func TestQueuedGenerationsWaitForSlots(t *testing.T) {
 			}
 			svc, err := NewService(t.Context(), &config.Config{
 				Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}, MaxConcurrency: limit},
-			}, filepath.Join(t.TempDir(), "chats.db"), personaDir)
+			}, filepath.Join(t.TempDir(), "chats.db"), personaDir, personaDir)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2232,7 +2357,7 @@ func TestStoppedGenerationWhileQueued(t *testing.T) {
 	}
 	dbPath := filepath.Join(t.TempDir(), "chats.db")
 	svc, err := NewService(t.Context(),
-		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}, MaxConcurrency: 1}}, dbPath, personaDir)
+		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}, MaxConcurrency: 1}}, dbPath, personaDir, personaDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2358,7 +2483,7 @@ func TestExportImportRoundTrip(t *testing.T) {
 
 	// Importing the export into a fresh service reproduces the chat.
 	freshDB := filepath.Join(t.TempDir(), "chats.db")
-	fresh, err := NewService(t.Context(), &config.Config{Provider: config.Provider{URL: "http://localhost:1", DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, freshDB, personaDir)
+	fresh, err := NewService(t.Context(), &config.Config{Provider: config.Provider{URL: "http://localhost:1", DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, freshDB, personaDir, personaDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2391,7 +2516,7 @@ func TestExportImportRoundTrip(t *testing.T) {
 	if _, err := fresh.ImportChat(data); !errors.Is(err, ErrChatExists) {
 		t.Errorf("importing the same chat twice: %v", err)
 	}
-	reloaded, err := NewService(t.Context(), &config.Config{Provider: config.Provider{URL: "http://localhost:1", DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, freshDB, personaDir)
+	reloaded, err := NewService(t.Context(), &config.Config{Provider: config.Provider{URL: "http://localhost:1", DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, freshDB, personaDir, personaDir)
 	if err != nil {
 		t.Fatal(err)
 	}

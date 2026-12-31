@@ -38,7 +38,7 @@ func TestGenerateTitleRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc, err := chat.NewService(t.Context(),
-		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, filepath.Join(t.TempDir(), "chats.db"), personas)
+		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, filepath.Join(t.TempDir(), "chats.db"), personas, personas)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestIllustrateRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc, err := chat.NewService(t.Context(),
-		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}, DefaultImageModel: "test/image"}}, filepath.Join(t.TempDir(), "chats.db"), personas)
+		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}, DefaultImageModel: "test/image"}}, filepath.Join(t.TempDir(), "chats.db"), personas, personas)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +224,7 @@ func TestImageRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc, err := chat.NewService(t.Context(),
-		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, filepath.Join(t.TempDir(), "chats.db"), personas)
+		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, filepath.Join(t.TempDir(), "chats.db"), personas, personas)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -417,7 +417,7 @@ func TestExportImportRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc, err := chat.NewService(t.Context(),
-		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, filepath.Join(t.TempDir(), "chats.db"), personas)
+		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, filepath.Join(t.TempDir(), "chats.db"), personas, personas)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -467,7 +467,7 @@ func TestExportImportRoute(t *testing.T) {
 	// Importing the export into another server reproduces the chat, keeping its
 	// ID.
 	other, err := chat.NewService(t.Context(),
-		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, filepath.Join(t.TempDir(), "chats.db"), personas)
+		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, filepath.Join(t.TempDir(), "chats.db"), personas, personas)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -506,7 +506,7 @@ func TestCreateChatWithCustomDefinitionRoute(t *testing.T) {
 	defer llm.Close()
 
 	svc, err := chat.NewService(t.Context(),
-		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, filepath.Join(t.TempDir(), "chats.db"), t.TempDir())
+		&config.Config{Provider: config.Provider{URL: llm.URL, DefaultModel: &config.Model{ID: "test/model", PreserveReasoning: true}}}, filepath.Join(t.TempDir(), "chats.db"), t.TempDir(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

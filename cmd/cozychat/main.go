@@ -56,6 +56,7 @@ func run(port uint) error {
 	}
 	dbPath := filepath.Join(dataDir, "cozychat", "cozychat.db")
 	personasDir := filepath.Join(dataDir, "cozychat", "personas")
+	skillsDir := filepath.Join(dataDir, "cozychat", "skills")
 
 	if err := persona.EnsureDefault(personasDir); err != nil {
 		return err
@@ -64,7 +65,7 @@ func run(port uint) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	chats, err := chat.NewService(ctx, cfg, dbPath, personasDir)
+	chats, err := chat.NewService(ctx, cfg, dbPath, personasDir, skillsDir)
 	if err != nil {
 		return err
 	}

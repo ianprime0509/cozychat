@@ -1,7 +1,7 @@
 // Package chat services chats: it owns the in-memory set of chats, persists
 // them to a SQLite database on every change, and drives LLM completions for
-// pending assistant responses and the image generation their tool calls ask
-// for.
+// pending assistant responses and the tool calls they make, including image
+// generation and reading skills.
 //
 // Streaming state is maintained on the service: generation runs in the
 // background, independent of any client connection, and subscribers are
@@ -16,7 +16,8 @@
 //
 // Chat data lives in the SQLite database at the path the service is created
 // with; persona files in $XDG_DATA_HOME/cozychat/personas are read through the
-// persona package.
+// persona package, and skills in $XDG_DATA_HOME/cozychat/skills through the
+// skill package.
 package chat
 
 import (
@@ -36,14 +37,17 @@ import (
 	"ianjohnson.dev/cozychat/internal/config"
 	"ianjohnson.dev/cozychat/internal/persona"
 	"ianjohnson.dev/cozychat/internal/provider"
+	"ianjohnson.dev/cozychat/internal/skill"
 )
 
 // Service owns the set of chats, their persistence, and LLM communication.
 type Service struct {
-	cfg        *config.Config
-	store      *Store
-	personaDir string
-	provider   *provider.Provider
+	cfg         *config.Config
+	store       *Store
+	personaDir  string
+	provider    *provider.Provider
+	skills      []*skill.Skill
+	skillByName map[string]*skill.Skill
 
 	mu          sync.Mutex
 	chats       map[string]*Chat
@@ -72,11 +76,13 @@ type Summary struct {
 	Updated time.Time `json:"updated"`
 }
 
-// NewService creates a service backed by the SQLite database at dbPath and the
-// personas directory, loading existing chats from the database. The database
-// and its directory are created if needed; EnsureDefaultPersonas should be
-// called separately for the personas directory.
-func NewService(ctx context.Context, cfg *config.Config, dbPath, personaDir string) (*Service, error) {
+// NewService creates a service backed by the SQLite database at dbPath, the
+// personas directory, and the skills directory, loading existing chats from
+// the database and scanning the skills directory for available skills. The
+// database and its directory are created if needed; EnsureDefaultPersonas
+// should be called separately for the personas directory. Skills are scanned
+// only here: skills added afterwards are not seen until the server restarts.
+func NewService(ctx context.Context, cfg *config.Config, dbPath, personaDir, skillsDir string) (*Service, error) {
 	store, err := OpenStore(dbPath)
 	if err != nil {
 		return nil, err
@@ -86,6 +92,15 @@ func NewService(ctx context.Context, cfg *config.Config, dbPath, personaDir stri
 		store.Close()
 		return nil, err
 	}
+	skills, err := skill.Load(skillsDir)
+	if err != nil {
+		store.Close()
+		return nil, err
+	}
+	skillByName := make(map[string]*skill.Skill, len(skills))
+	for _, s := range skills {
+		skillByName[s.Name] = s
+	}
 
 	ctx, cancel := context.WithCancel(ctx)
 	return &Service{
@@ -93,6 +108,8 @@ func NewService(ctx context.Context, cfg *config.Config, dbPath, personaDir stri
 		store:       store,
 		personaDir:  personaDir,
 		provider:    provider.New(cfg.Provider),
+		skills:      skills,
+		skillByName: skillByName,
 		chats:       chats,
 		subscribers: map[uuid.UUID]map[chan struct{}]struct{}{},
 		generations: map[uuid.UUID]*generation{},
@@ -829,7 +846,7 @@ func (s *Service) streamCompletion(chat *Chat, node *Node, gen *generation, ctx 
 			log.Printf("cozychat: checking whether model %q supports images: %v", model, err)
 		}
 	}
-	err := s.provider.Stream(ctx, model, s.buildMessages(chat, node, supportsImages, preserveReasoning), []provider.Tool{createImageTool}, toolChoice, func(chunk provider.Chunk) bool {
+	err := s.provider.Stream(ctx, model, s.buildMessages(chat, node, supportsImages, preserveReasoning), s.tools(), toolChoice, func(chunk provider.Chunk) bool {
 		received = true
 		switch chunk.Type {
 		case provider.ChunkText:
@@ -909,12 +926,16 @@ func (s *Service) completeToolStep(chat *Chat, node *Node, gen *generation, tool
 	var tools []*Node
 	parent := node
 	for _, call := range toolCalls {
+		var model *Model
+		if call.Name == createImageTool.Name {
+			model = imageModelRef(imageModel)
+		}
 		tool := &Node{
 			ID:         uuid.New(),
 			Type:       TypeTool,
 			ToolCallID: call.ID,
 			ToolName:   call.Name,
-			Model:      imageModelRef(imageModel),
+			Model:      model,
 			Pending:    true,
 			Ephemeral:  node.Ephemeral,
 		}
@@ -933,7 +954,7 @@ func (s *Service) completeToolStep(chat *Chat, node *Node, gen *generation, tool
 	s.notify(node.ID)
 
 	for i, tool := range tools {
-		imageURL, output, toolErr := s.runImageTool(ctx, imageModel, toolCalls[i])
+		imageURL, output, toolErr := s.runTool(ctx, imageModel, toolCalls[i])
 
 		s.mu.Lock()
 		if !tool.Pending {
@@ -1214,7 +1235,7 @@ func (s *Service) buildMessages(chat *Chat, pending *Node, supportsImages bool, 
 
 	messages := []provider.Message{{
 		Role:    provider.RoleSystem,
-		Content: []provider.Part{{Kind: provider.PartText, Text: systemPrompt(chat.Root().Content)}},
+		Content: []provider.Part{{Kind: provider.PartText, Text: systemPrompt(chat.Root().Content, s.skills)}},
 	}}
 
 	for _, node := range ancestry(chat, pending) {
@@ -1271,9 +1292,21 @@ func (s *Service) buildMessages(chat *Chat, pending *Node, supportsImages bool, 
 }
 
 // systemPrompt is the system prompt sent with every chat: the CozyChat
-// introduction, followed by the persona definition.
-func systemPrompt(persona string) string {
-	return systemIntroduction + "\n\n<persona>\n" + persona + "\n</persona>"
+// introduction, followed by the persona definition, and, when skills are
+// available, a separate block listing them.
+func systemPrompt(persona string, skills []*skill.Skill) string {
+	prompt := systemIntroduction + "\n\n<persona>\n" + persona + "\n</persona>"
+	if len(skills) == 0 {
+		return prompt
+	}
+	var b strings.Builder
+	b.WriteString(prompt)
+	b.WriteString("\n\nYou can also use skills: additional instructions for particular kinds of request. When a request matches a skill's description, read the skill with the read-skill tool before following it; do not follow a skill from its description alone.\n\n<skills>\n")
+	for _, s := range skills {
+		fmt.Fprintf(&b, "- %s - %s\n", s.Name, s.Description)
+	}
+	b.WriteString("</skills>")
+	return b.String()
 }
 
 // systemIntroduction tells the LLM where it is, that messages beginning with
